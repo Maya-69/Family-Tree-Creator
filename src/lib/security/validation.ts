@@ -1,0 +1,94 @@
+import { z } from "zod";
+
+const currentYear = new Date().getFullYear() + 1;
+
+const optionalBirthYearSchema = z
+  .number()
+  .int()
+  .min(1000, `Birth year must be at least 1000`)
+  .max(currentYear, `Birth year cannot be after ${currentYear}`)
+  .nullable()
+  .optional();
+
+const optionalBirthDateSchema = z
+  .string()
+  .trim()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD format")
+  .nullable()
+  .optional();
+
+export const genderSchema = z.enum(["female", "male", "nonbinary", "unspecified"]);
+
+export const anchorRelationSchema = z.enum([
+  "parent_of_anchor",
+  "child_of_anchor",
+  "sibling_of_anchor",
+  "spouse_of_anchor",
+]);
+
+export const relativeRelationToSelfSchema = z.enum([
+  "parent",
+  "spouse",
+  "sibling",
+  "child",
+]);
+
+export const createTreeSchema = z.object({
+  title: z.string().trim().min(2, "Family tree name is required").max(80),
+  creatorName: z.string().trim().min(1, "Your name is required").max(80),
+  creatorBirthYear: optionalBirthYearSchema,
+  creatorBirthDate: optionalBirthDateSchema,
+  creatorGender: genderSchema.default("unspecified"),
+  creatorPhotoUrl: z.string().trim().max(500).nullable().optional(),
+});
+
+export const immediateRelativeInputSchema = z.object({
+  tempId: z.string().trim().min(1).max(40),
+  displayName: z.string().trim().min(1, "Relative name is required").max(80),
+  relationToSelf: relativeRelationToSelfSchema,
+  birthYear: optionalBirthYearSchema,
+  birthDate: optionalBirthDateSchema,
+  gender: genderSchema.default("unspecified"),
+  bio: z.string().trim().max(280).nullable().optional(),
+  photoUrl: z.string().trim().max(500).nullable().optional(),
+  isLiving: z.boolean().default(true),
+});
+
+export const contributorSubmissionSchema = z.object({
+  self: z.object({
+    displayName: z.string().trim().min(1, "Name is required").max(80),
+    birthYear: optionalBirthYearSchema,
+    birthDate: optionalBirthDateSchema,
+    gender: genderSchema.default("unspecified"),
+    bio: z.string().trim().max(280).nullable().optional(),
+    photoUrl: z.string().trim().max(500).nullable().optional(),
+    isLiving: z.boolean().default(true),
+  }),
+  immediateRelatives: z.array(immediateRelativeInputSchema).max(20).default([]),
+  anchor: z.object({
+    mode: z.enum(["existing", "bridge", "unlinked"]).optional(),
+    subjectTempId: z.string().trim().min(1).max(40).default("self"),
+    relation: anchorRelationSchema.default("child_of_anchor"),
+    existingPersonId: z.string().trim().min(1).max(80).nullable().optional(),
+    anchorName: z.string().trim().max(80).nullable().optional(),
+    anchorBirthYear: optionalBirthYearSchema,
+  }),
+});
+
+export const adminReviewActionSchema = z.discriminatedUnion("action", [
+  z.object({
+    action: z.literal("approve_merge"),
+    submissionId: z.string().trim().min(1),
+    targetPersonId: z.string().trim().min(1),
+  }),
+  z.object({
+    action: z.literal("keep_separate"),
+    submissionId: z.string().trim().min(1),
+  }),
+  z.object({
+    action: z.literal("link_persons"),
+    subjectPersonId: z.string().trim().min(1),
+    anchorPersonId: z.string().trim().min(1),
+    relation: anchorRelationSchema,
+  }),
+]);

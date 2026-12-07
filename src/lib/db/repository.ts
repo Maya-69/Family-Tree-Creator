@@ -1,0 +1,1143 @@
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+import { and, desc, eq, inArray, isNull } from "drizzle-orm";
+import {
+  computeComponents,
+  connectRelation,
+  mergePersons,
+} from "@/lib/graph/components";
+import { wouldCreateCycle } from "@/lib/graph/cycle";
+import { rankMatchCandidates } from "@/lib/graph/matcher";
+import type {
+  AnchorRelationType,
+  ComponentCluster,
+  GraphState,
+  InviteRole,
+  PersonNode,
+  SubmissionRecord,
+  UnionNode,
+} from "@/lib/graph/types";
+import { generateCapabilityToken, hashCapabilityToken } from "@/lib/security/tokens";
+import type {
+  adminReviewActionSchema,
+  contributorSubmissionSchema,
+  createTreeSchema,
+} from "@/lib/security/validation";
+import type { z } from "zod";
+import { getDb, isDatabaseConfigured } from "./index";
+import {
+  auditLogs,
+  inviteLinks,
+  persons,
+  submissions,
+  trees,
+  unionChildren,
+  unionPartners,
+  unions,
+} from "./schema";
+
+export type CreateTreeInput = z.infer<typeof createTreeSchema>;
+export type ContributorSubmissionInput = z.infer<typeof contributorSubmissionSchema>;
+export type AdminReviewActionInput = z.infer<typeof adminReviewActionSchema>;
+
+export interface TreeBundle {
+  treeId: string;
+  role: InviteRole;
+  cloudMode: boolean;
+  graph: GraphState;
+  components: ComponentCluster[];
+  submissions: SubmissionRecord[];
+}
+
+export interface CreatedTreeResult {
+  treeId: string;
+  title: string;
+  cloudMode: boolean;
+  tokens: {
+    admin: string;
+    contributor: string;
+    viewer: string;
+  };
+}
+
+export interface SubmitBranchResult {
+  status: "auto_linked" | "waiting_bridge" | "needs_review";
+  message: string;
+  createdPersonIds: string[];
+  matchCandidate?: {
+    personId: string;
+    displayName: string;
+    score: number;
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Local File-Backed Dev Store (used ONLY when DATABASE_URL is not configured)
+// ---------------------------------------------------------------------------
+
+interface LocalTreeRecord {
+  graph: GraphState;
+  submissions: SubmissionRecord[];
+  tokens: Array<{ tokenHash: string; role: InviteRole }>;
+}
+
+interface LocalStoreFile {
+  trees: Record<string, LocalTreeRecord>;
+}
+
+const LOCAL_STORE_PATH = path.join(process.cwd(), "data", "local-dev-store.json");
+
+export const DEMO_TOKENS = {
+  admin: "demo-admin-token",
+  contributor: "demo-contrib-token",
+  viewer: "demo-view-token",
+} as const;
+
+function buildSeededDemoRecord(): LocalTreeRecord {
+  const treeId = "11111111-1111-4111-8111-111111111111";
+  const graph: GraphState = {
+    treeId,
+    title: "Al-Mansoor & Khan Family",
+    rootPersonId: "p_hassan",
+    persons: [
+      {
+        id: "p_hassan",
+        treeId,
+        displayName: "Grandpa Hassan",
+        birthYear: 1940,
+        gender: "male",
+        bio: "Patriarch, architect in Lahore & Cairo.",
+        photoUrl: null,
+        isLiving: false,
+      },
+      {
+        id: "p_fatima",
+        treeId,
+        displayName: "Grandma Fatima",
+        birthYear: 1944,
+        gender: "female",
+        bio: "Storyteller and family historian.",
+        photoUrl: null,
+        isLiving: true,
+      },
+      {
+        id: "p_amina",
+        treeId,
+        displayName: "Amina Mansoor",
+        birthYear: 1969,
+        gender: "female",
+        bio: "Pediatrician, loves gardening.",
+        photoUrl: null,
+        isLiving: true,
+      },
+      {
+        id: "p_karim",
+        treeId,
+        displayName: "Karim Khan",
+        birthYear: 1967,
+        gender: "male",
+        bio: "Civil engineer.",
+        photoUrl: null,
+        isLiving: true,
+      },
+      {
+        id: "p_tariq",
+        treeId,
+        displayName: "Uncle Tariq",
+        birthYear: 1972,
+        gender: "male",
+        bio: "Lives in Toronto with his family.",
+        photoUrl: null,
+        isLiving: true,
+      },
+      {
+        id: "p_nadia",
+        treeId,
+        displayName: "Aunt Nadia",
+        birthYear: 1975,
+        gender: "female",
+        bio: "Graphic designer.",
+        photoUrl: null,
+        isLiving: true,
+      },
+      {
+        id: "p_maya",
+        treeId,
+        displayName: "Maya Khan",
+        birthYear: 1998,
+        gender: "female",
+        bio: "Software builder & tree creator.",
+        photoUrl: null,
+        isLiving: true,
+      },
+      {
+        id: "p_zayd",
+        treeId,
+        displayName: "Zayd Khan",
+        birthYear: 2001,
+        gender: "male",
+        bio: "Grad student.",
+        photoUrl: null,
+        isLiving: true,
+      },
+      {
+        id: "p_omar",
+        treeId,
+        displayName: "Omar Mansoor",
+        birthYear: 2002,
+        gender: "male",
+        bio: "Photographer.",
+        photoUrl: null,
+        isLiving: true,
+      },
+      // Waiting cluster (not yet connected to main tree!)
+      {
+        id: "p_sara_wait",
+        treeId,
+        displayName: "Sara Mansoor",
+        birthYear: 1999,
+        gender: "female",
+        bio: "Added from WhatsApp link — waiting for Great-Uncle Yusuf.",
+        photoUrl: null,
+        isLiving: true,
+      },
+      {
+        id: "p_yusuf_stub",
+        treeId,
+        displayName: "Great-Uncle Yusuf",
+        birthYear: 1946,
+        gender: "male",
+        bio: null,
+        photoUrl: null,
+        isLiving: false,
+        isPlaceholder: true,
+      },
+    ],
+    unions: [
+      {
+        id: "u_grandparents",
+        treeId,
+        unionType: "marriage",
+        startYear: 1966,
+        partnerIds: ["p_hassan", "p_fatima"],
+        childIds: ["p_amina", "p_tariq"],
+      },
+      {
+        id: "u_amina_karim",
+        treeId,
+        unionType: "marriage",
+        startYear: 1995,
+        partnerIds: ["p_amina", "p_karim"],
+        childIds: ["p_maya", "p_zayd"],
+      },
+      {
+        id: "u_tariq_nadia",
+        treeId,
+        unionType: "marriage",
+        startYear: 1999,
+        partnerIds: ["p_tariq", "p_nadia"],
+        childIds: ["p_omar"],
+      },
+      {
+        id: "u_waiting_branch",
+        treeId,
+        unionType: "unknown",
+        startYear: null,
+        partnerIds: ["p_yusuf_stub"],
+        childIds: ["p_sara_wait"],
+      },
+    ],
+  };
+
+  return {
+    graph,
+    submissions: [
+      {
+        id: "sub_demo_wait",
+        treeId,
+        status: "waiting_bridge",
+        submittedByName: "Sara Mansoor",
+        anchorText: "Great-Uncle Yusuf",
+        anchorRelation: "child_of_anchor",
+        candidatePersonId: null,
+        matchScore: null,
+        clusterPersonIds: ["p_sara_wait", "p_yusuf_stub"],
+        createdAt: new Date().toISOString(),
+      },
+    ],
+    tokens: [
+      { tokenHash: hashCapabilityToken(DEMO_TOKENS.admin), role: "admin" },
+      { tokenHash: hashCapabilityToken(DEMO_TOKENS.contributor), role: "contributor" },
+      { tokenHash: hashCapabilityToken(DEMO_TOKENS.viewer), role: "viewer" },
+    ],
+  };
+}
+
+function readLocalStore(): LocalStoreFile {
+  try {
+    if (fs.existsSync(LOCAL_STORE_PATH)) {
+      const raw = fs.readFileSync(LOCAL_STORE_PATH, "utf8");
+      const parsed = JSON.parse(raw) as LocalStoreFile;
+      if (parsed && parsed.trees) return parsed;
+    }
+  } catch {
+    // Fall through to re-seed cleanly
+  }
+  const seeded = buildSeededDemoRecord();
+  const initial: LocalStoreFile = {
+    trees: { [seeded.graph.treeId]: seeded },
+  };
+  writeLocalStore(initial);
+  return initial;
+}
+
+function writeLocalStore(store: LocalStoreFile): void {
+  fs.mkdirSync(path.dirname(LOCAL_STORE_PATH), { recursive: true });
+  fs.writeFileSync(LOCAL_STORE_PATH, JSON.stringify(store, null, 2), "utf8");
+}
+
+function newUuid(): string {
+  return crypto.randomUUID();
+}
+
+// ---------------------------------------------------------------------------
+// Shared Cluster Application Helper (works identically on GraphState)
+// ---------------------------------------------------------------------------
+
+function deriveBirthYear(
+  birthYear: number | null | undefined,
+  birthDate: string | null | undefined
+): number | null {
+  if (typeof birthYear === "number" && Number.isFinite(birthYear)) {
+    return birthYear;
+  }
+  if (birthDate && /^\d{4}/.test(birthDate)) {
+    return Number(birthDate.slice(0, 4));
+  }
+  return null;
+}
+
+function applySubmissionToGraph(
+  graph: GraphState,
+  input: ContributorSubmissionInput
+): {
+  nextGraph: GraphState;
+  createdPersonIds: string[];
+  status: "auto_linked" | "waiting_bridge" | "needs_review";
+  message: string;
+  anchorText: string | null;
+  candidatePersonId: string | null;
+  matchScore: number | null;
+  placeholderPersonId: string | null;
+} {
+  let working: GraphState = {
+    ...graph,
+    persons: [...graph.persons],
+    unions: graph.unions.map((u) => ({
+      ...u,
+      partnerIds: [...u.partnerIds],
+      childIds: [...u.childIds],
+    })),
+  };
+
+  const tempToRealId = new Map<string, string>();
+  const createdPersonIds: string[] = [];
+
+  const selfId = newUuid();
+  tempToRealId.set("self", selfId);
+  createdPersonIds.push(selfId);
+
+  working.persons.push({
+    id: selfId,
+    treeId: working.treeId,
+    displayName: input.self.displayName,
+    birthYear: deriveBirthYear(input.self.birthYear, input.self.birthDate),
+    birthDate: input.self.birthDate ?? null,
+    gender: input.self.gender,
+    bio: input.self.bio ?? null,
+    photoUrl: input.self.photoUrl ?? null,
+    isLiving: input.self.isLiving,
+  });
+
+  // Insert immediate relatives and wire them to `selfId`
+  for (const rel of input.immediateRelatives) {
+    const relId = newUuid();
+    tempToRealId.set(rel.tempId, relId);
+    createdPersonIds.push(relId);
+
+    working.persons.push({
+      id: relId,
+      treeId: working.treeId,
+      displayName: rel.displayName,
+      birthYear: deriveBirthYear(rel.birthYear, rel.birthDate),
+      birthDate: rel.birthDate ?? null,
+      gender: rel.gender,
+      bio: rel.bio ?? null,
+      photoUrl: rel.photoUrl ?? null,
+      isLiving: rel.isLiving ?? true,
+    });
+
+    const anchorRelation: AnchorRelationType =
+      rel.relationToSelf === "parent"
+        ? "parent_of_anchor"
+        : rel.relationToSelf === "child"
+          ? "child_of_anchor"
+          : rel.relationToSelf === "sibling"
+            ? "sibling_of_anchor"
+            : "spouse_of_anchor";
+
+    working = connectRelation(working, relId, selfId, anchorRelation);
+  }
+
+  // Case 0: Explicitly unlinked ("Save on the side until in-between relatives are added")
+  if (input.anchor.mode === "unlinked") {
+    return {
+      nextGraph: working,
+      createdPersonIds,
+      status: "waiting_bridge",
+      message:
+        "Saved safely in Waiting to Connect! They won't be falsely joined until the in-between family members are added.",
+      anchorText: null,
+      candidatePersonId: null,
+      matchScore: null,
+      placeholderPersonId: null,
+    };
+  }
+
+  const subjectId = tempToRealId.get(input.anchor.subjectTempId) ?? selfId;
+  const createdSet = new Set(createdPersonIds);
+
+  // Case 1: Explicit existing person picked from dropdown
+  if (input.anchor.existingPersonId) {
+    const exists = working.persons.some(
+      (p) => p.id === input.anchor.existingPersonId && !createdSet.has(p.id)
+    );
+    if (!exists) {
+      throw new Error("Selected anchor person was not found in this tree.");
+    }
+    working = connectRelation(
+      working,
+      subjectId,
+      input.anchor.existingPersonId,
+      input.anchor.relation
+    );
+    const anchorPerson = working.persons.find(
+      (p) => p.id === input.anchor.existingPersonId
+    );
+    return {
+      nextGraph: working,
+      createdPersonIds,
+      status: "auto_linked",
+      message: `Connected directly to ${anchorPerson?.displayName ?? "the main tree"}!`,
+      anchorText: anchorPerson?.displayName ?? null,
+      candidatePersonId: input.anchor.existingPersonId,
+      matchScore: 1,
+      placeholderPersonId: null,
+    };
+  }
+
+  // Case 2: Typed common relative name -> run fuzzy matcher against existing tree
+  const anchorName = input.anchor.anchorName?.trim() || "";
+  if (!anchorName) {
+    return {
+      nextGraph: working,
+      createdPersonIds,
+      status: "waiting_bridge",
+      message: "Saved to Waiting to Connect tray until a common relative is added.",
+      anchorText: null,
+      candidatePersonId: null,
+      matchScore: null,
+      placeholderPersonId: null,
+    };
+  }
+
+  const neighborNames = working.persons
+    .filter((p) => createdSet.has(p.id))
+    .map((p) => p.displayName);
+
+  const candidates = rankMatchCandidates(working, {
+    displayName: anchorName,
+    birthYear: input.anchor.anchorBirthYear ?? null,
+    neighborNames,
+    excludeIds: createdPersonIds,
+  });
+
+  const top = candidates[0];
+  if (top && top.tier === "auto_link") {
+    working = connectRelation(working, subjectId, top.personId, input.anchor.relation);
+    return {
+      nextGraph: working,
+      createdPersonIds,
+      status: "auto_linked",
+      message: `Automatically matched "${anchorName}" to ${top.displayName} and stitched into the tree!`,
+      anchorText: anchorName,
+      candidatePersonId: top.personId,
+      matchScore: top.score,
+      placeholderPersonId: null,
+    };
+  }
+
+  // Otherwise create a placeholder anchor inside the contributor's floating cluster
+  const placeholderId = newUuid();
+  createdPersonIds.push(placeholderId);
+  working.persons.push({
+    id: placeholderId,
+    treeId: working.treeId,
+    displayName: anchorName,
+    birthYear: input.anchor.anchorBirthYear ?? null,
+    gender: "unspecified",
+    bio: null,
+    photoUrl: null,
+    isLiving: true,
+    isPlaceholder: true,
+  });
+  working = connectRelation(working, subjectId, placeholderId, input.anchor.relation);
+
+  if (top && top.tier === "needs_review") {
+    return {
+      nextGraph: working,
+      createdPersonIds,
+      status: "needs_review",
+      message: `Parked safely in Waiting Tray and flagged possible match "${top.displayName}" for the tree creator to confirm.`,
+      anchorText: anchorName,
+      candidatePersonId: top.personId,
+      matchScore: top.score,
+      placeholderPersonId: placeholderId,
+    };
+  }
+
+  return {
+    nextGraph: working,
+    createdPersonIds,
+    status: "waiting_bridge",
+    message: `Saved in Waiting to Connect! Once someone adds "${anchorName}", this branch will snap into the tree.`,
+    anchorText: anchorName,
+    candidatePersonId: null,
+    matchScore: top?.score ?? null,
+    placeholderPersonId: placeholderId,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Public Repository Operations (Postgres OR Local Dev Store)
+// ---------------------------------------------------------------------------
+
+const tokenCache = new Map<
+  string,
+  { treeId: string; role: InviteRole; expiresAt: number }
+>();
+
+export async function resolveInviteToken(
+  token: string
+): Promise<{ treeId: string; role: InviteRole } | null> {
+  const tokenHash = hashCapabilityToken(token);
+  const db = getDb();
+
+  if (!db) {
+    const store = readLocalStore();
+    for (const [treeId, record] of Object.entries(store.trees)) {
+      const match = record.tokens.find((t) => t.tokenHash === tokenHash);
+      if (match) return { treeId, role: match.role };
+    }
+    return null;
+  }
+
+  const now = Date.now();
+  const cached = tokenCache.get(tokenHash);
+  if (cached && cached.expiresAt > now) {
+    return { treeId: cached.treeId, role: cached.role };
+  }
+
+  const rows = await db
+    .select({
+      treeId: inviteLinks.treeId,
+      role: inviteLinks.role,
+    })
+    .from(inviteLinks)
+    .where(and(eq(inviteLinks.tokenHash, tokenHash), isNull(inviteLinks.revokedAt)))
+    .limit(1);
+
+  if (rows.length === 0) return null;
+  const result = { treeId: rows[0].treeId, role: rows[0].role as InviteRole };
+  tokenCache.set(tokenHash, { ...result, expiresAt: now + 60 * 1000 });
+  return result;
+}
+
+export async function createTree(
+  input: CreateTreeInput
+): Promise<CreatedTreeResult> {
+  const adminToken = generateCapabilityToken();
+  const contributorToken = generateCapabilityToken();
+  const viewerToken = generateCapabilityToken();
+
+  const db = getDb();
+  if (!db) {
+    const store = readLocalStore();
+    const treeId = newUuid();
+    const rootPersonId = newUuid();
+    store.trees[treeId] = {
+      graph: {
+        treeId,
+        title: input.title,
+        rootPersonId,
+        persons: [
+          {
+            id: rootPersonId,
+            treeId,
+            displayName: input.creatorName,
+            birthYear: input.creatorBirthYear ?? null,
+            gender: input.creatorGender,
+            bio: "Tree Creator",
+            photoUrl: input.creatorPhotoUrl ?? null,
+            isLiving: true,
+          },
+        ],
+        unions: [],
+      },
+      submissions: [],
+      tokens: [
+        { tokenHash: hashCapabilityToken(adminToken), role: "admin" },
+        { tokenHash: hashCapabilityToken(contributorToken), role: "contributor" },
+        { tokenHash: hashCapabilityToken(viewerToken), role: "viewer" },
+      ],
+    };
+    writeLocalStore(store);
+    return {
+      treeId,
+      title: input.title,
+      cloudMode: false,
+      tokens: {
+        admin: adminToken,
+        contributor: contributorToken,
+        viewer: viewerToken,
+      },
+    };
+  }
+
+  const created = await db.transaction(async (tx) => {
+    const [treeRow] = await tx
+      .insert(trees)
+      .values({ title: input.title })
+      .returning();
+
+    const [rootPerson] = await tx
+      .insert(persons)
+      .values({
+        treeId: treeRow.id,
+        displayName: input.creatorName,
+        birthYear: deriveBirthYear(input.creatorBirthYear, input.creatorBirthDate),
+        birthDate: input.creatorBirthDate ?? null,
+        gender: input.creatorGender,
+        bio: "Tree Creator",
+        photoUrl: input.creatorPhotoUrl ?? null,
+        isLiving: true,
+      })
+      .returning();
+
+    await Promise.all([
+      tx
+        .update(trees)
+        .set({ rootPersonId: rootPerson.id })
+        .where(eq(trees.id, treeRow.id)),
+      tx.insert(inviteLinks).values([
+        {
+          treeId: treeRow.id,
+          tokenHash: hashCapabilityToken(adminToken),
+          role: "admin",
+        },
+        {
+          treeId: treeRow.id,
+          tokenHash: hashCapabilityToken(contributorToken),
+          role: "contributor",
+        },
+        {
+          treeId: treeRow.id,
+          tokenHash: hashCapabilityToken(viewerToken),
+          role: "viewer",
+        },
+      ]),
+      tx.insert(auditLogs).values({
+        treeId: treeRow.id,
+        actorRole: "admin",
+        action: "create_tree",
+        snapshotJson: { title: input.title, rootPersonId: rootPerson.id },
+      }),
+    ]);
+
+    return treeRow;
+  });
+
+  return {
+    treeId: created.id,
+    title: created.title,
+    cloudMode: true,
+    tokens: {
+      admin: adminToken,
+      contributor: contributorToken,
+      viewer: viewerToken,
+    },
+  };
+}
+
+async function loadPostgresGraph(treeId: string): Promise<{
+  graph: GraphState;
+  submissions: SubmissionRecord[];
+} | null> {
+  const db = getDb()!;
+  const [[treeRow], personRows, unionRows, subRows] = await Promise.all([
+    db.select().from(trees).where(eq(trees.id, treeId)).limit(1),
+    db.select().from(persons).where(eq(persons.treeId, treeId)),
+    db.select().from(unions).where(eq(unions.treeId, treeId)),
+    db
+      .select()
+      .from(submissions)
+      .where(eq(submissions.treeId, treeId))
+      .orderBy(desc(submissions.createdAt))
+      .limit(50),
+  ]);
+
+  if (!treeRow) return null;
+
+  const unionIds = unionRows.map((u) => u.id);
+  const partnerMap = new Map<string, string[]>();
+  const childMap = new Map<string, string[]>();
+
+  if (unionIds.length > 0) {
+    const [allPartners, allChildren] = await Promise.all([
+      db.select().from(unionPartners).where(inArray(unionPartners.unionId, unionIds)),
+      db.select().from(unionChildren).where(inArray(unionChildren.unionId, unionIds)),
+    ]);
+
+    for (const row of allPartners) {
+      const list = partnerMap.get(row.unionId) ?? [];
+      list.push(row.personId);
+      partnerMap.set(row.unionId, list);
+    }
+
+    for (const row of allChildren) {
+      const list = childMap.get(row.unionId) ?? [];
+      list.push(row.personId);
+      childMap.set(row.unionId, list);
+    }
+  }
+
+  const graph: GraphState = {
+    treeId: treeRow.id,
+    title: treeRow.title,
+    rootPersonId: treeRow.rootPersonId,
+    persons: personRows.map((p) => ({
+      id: p.id,
+      treeId: p.treeId,
+      displayName: p.displayName,
+      birthYear: p.birthYear,
+      birthDate: p.birthDate,
+      gender: p.gender as PersonNode["gender"],
+      bio: p.bio,
+      photoUrl: p.photoUrl,
+      isLiving: p.isLiving,
+      isPlaceholder: p.isPlaceholder,
+    })),
+    unions: unionRows.map((u) => ({
+      id: u.id,
+      treeId: u.treeId,
+      unionType: u.unionType as UnionNode["unionType"],
+      startYear: u.startYear,
+      partnerIds: partnerMap.get(u.id) ?? [],
+      childIds: childMap.get(u.id) ?? [],
+    })),
+  };
+
+  const subRecords: SubmissionRecord[] = subRows.map((s) => ({
+    id: s.id,
+    treeId: s.treeId,
+    status: s.status as SubmissionRecord["status"],
+    submittedByName: s.submittedByName,
+    anchorText: s.anchorText,
+    anchorRelation: s.anchorRelation as AnchorRelationType | null,
+    candidatePersonId: s.candidatePersonId,
+    matchScore: s.matchScore,
+    clusterPersonIds: s.clusterPersonIds ?? [],
+    createdAt: s.createdAt.toISOString(),
+  }));
+
+  return { graph, submissions: subRecords };
+}
+
+type DbExecutor = Pick<
+  NonNullable<ReturnType<typeof getDb>>,
+  "insert" | "update" | "delete"
+>;
+
+async function syncGraphInTx(
+  tx: DbExecutor,
+  treeId: string,
+  prevGraph: GraphState,
+  nextGraph: GraphState
+): Promise<void> {
+  const prevById = new Map(prevGraph.persons.map((p) => [p.id, p]));
+  const nextIds = new Set(nextGraph.persons.map((p) => p.id));
+
+  const newPersons = nextGraph.persons.filter((p) => !prevById.has(p.id));
+  const changedPersons = nextGraph.persons.filter((p) => {
+    const old = prevById.get(p.id);
+    if (!old) return false;
+    return (
+      old.displayName !== p.displayName ||
+      old.birthYear !== p.birthYear ||
+      old.birthDate !== p.birthDate ||
+      old.bio !== p.bio ||
+      old.photoUrl !== p.photoUrl ||
+      Boolean(old.isPlaceholder) !== Boolean(p.isPlaceholder)
+    );
+  });
+  const removedIds = prevGraph.persons
+    .filter((p) => !nextIds.has(p.id))
+    .map((p) => p.id);
+
+  // Batch person mutations
+  const personOps: Promise<unknown>[] = [];
+  if (newPersons.length > 0) {
+    personOps.push(
+      tx.insert(persons).values(
+        newPersons.map((p) => ({
+          id: p.id,
+          treeId,
+          displayName: p.displayName,
+          birthYear: p.birthYear,
+          birthDate: p.birthDate ?? null,
+          gender: p.gender,
+          bio: p.bio,
+          photoUrl: p.photoUrl,
+          isLiving: p.isLiving,
+          isPlaceholder: Boolean(p.isPlaceholder),
+        }))
+      )
+    );
+  }
+  for (const p of changedPersons) {
+    personOps.push(
+      tx
+        .update(persons)
+        .set({
+          displayName: p.displayName,
+          birthYear: p.birthYear,
+          birthDate: p.birthDate ?? null,
+          bio: p.bio,
+          photoUrl: p.photoUrl,
+          isPlaceholder: Boolean(p.isPlaceholder),
+        })
+        .where(eq(persons.id, p.id))
+    );
+  }
+  if (removedIds.length > 0) {
+    personOps.push(tx.delete(persons).where(inArray(persons.id, removedIds)));
+  }
+
+  // Batch-replace unions cleanly in 3 total queries instead of 3*N sequential loops
+  await Promise.all([
+    ...personOps,
+    tx.delete(unions).where(eq(unions.treeId, treeId)),
+  ]);
+
+  if (nextGraph.unions.length > 0) {
+    const unionRowsToInsert = nextGraph.unions.map((u) => ({
+      id: /^[0-9a-f-]{36}$/i.test(u.id) ? u.id : newUuid(),
+      treeId,
+      unionType: u.unionType,
+      startYear: u.startYear,
+    }));
+    await tx.insert(unions).values(unionRowsToInsert);
+
+    const partnerRows: Array<{ unionId: string; personId: string }> = [];
+    const childRows: Array<{
+      unionId: string;
+      personId: string;
+      birthOrder: number;
+    }> = [];
+
+    nextGraph.unions.forEach((u, i) => {
+      const unionUuid = unionRowsToInsert[i].id;
+      for (const personId of u.partnerIds) {
+        partnerRows.push({ unionId: unionUuid, personId });
+      }
+      u.childIds.forEach((personId, idx) => {
+        childRows.push({ unionId: unionUuid, personId, birthOrder: idx + 1 });
+      });
+    });
+
+    await Promise.all([
+      partnerRows.length > 0
+        ? tx.insert(unionPartners).values(partnerRows)
+        : Promise.resolve(),
+      childRows.length > 0
+        ? tx.insert(unionChildren).values(childRows)
+        : Promise.resolve(),
+    ]);
+  }
+}
+
+export async function getTreeBundle(
+  treeId: string,
+  role: InviteRole
+): Promise<TreeBundle | null> {
+  if (!isDatabaseConfigured()) {
+    const store = readLocalStore();
+    const record = store.trees[treeId];
+    if (!record) return null;
+
+    const components = computeComponents(record.graph);
+    const visibleSubmissions =
+      role === "admin"
+        ? record.submissions
+        : record.submissions.filter((s) => s.status === "waiting_bridge");
+
+    return {
+      treeId,
+      role,
+      cloudMode: false,
+      graph: record.graph,
+      components,
+      submissions: visibleSubmissions,
+    };
+  }
+
+  const loaded = await loadPostgresGraph(treeId);
+  if (!loaded) return null;
+
+  const components = computeComponents(loaded.graph);
+  const visibleSubmissions =
+    role === "admin"
+      ? loaded.submissions
+      : loaded.submissions.filter((s) => s.status === "waiting_bridge");
+
+  return {
+    treeId,
+    role,
+    cloudMode: true,
+    graph: loaded.graph,
+    components,
+    submissions: visibleSubmissions,
+  };
+}
+
+export async function submitBranch(
+  treeId: string,
+  input: ContributorSubmissionInput
+): Promise<SubmitBranchResult> {
+  const db = getDb();
+
+  if (!db) {
+    const store = readLocalStore();
+    const record = store.trees[treeId];
+    if (!record) throw new Error("Tree not found");
+
+    const applied = applySubmissionToGraph(record.graph, input);
+    record.graph = applied.nextGraph;
+    record.submissions.unshift({
+      id: newUuid(),
+      treeId,
+      status: applied.status,
+      submittedByName: input.self.displayName,
+      anchorText: applied.anchorText,
+      anchorRelation: input.anchor.relation,
+      candidatePersonId: applied.candidatePersonId,
+      matchScore: applied.matchScore,
+      clusterPersonIds: applied.createdPersonIds,
+      createdAt: new Date().toISOString(),
+    });
+    writeLocalStore(store);
+
+    const candidate = applied.candidatePersonId
+      ? applied.nextGraph.persons.find((p) => p.id === applied.candidatePersonId)
+      : undefined;
+
+    return {
+      status: applied.status,
+      message: applied.message,
+      createdPersonIds: applied.createdPersonIds,
+      matchCandidate:
+        candidate && applied.matchScore !== null
+          ? {
+              personId: candidate.id,
+              displayName: candidate.displayName,
+              score: applied.matchScore,
+            }
+          : undefined,
+    };
+  }
+
+  const loaded = await loadPostgresGraph(treeId);
+  if (!loaded) throw new Error("Tree not found");
+
+  const applied = applySubmissionToGraph(loaded.graph, input);
+
+  await db.transaction(async (tx) => {
+    await syncGraphInTx(tx, treeId, loaded.graph, applied.nextGraph);
+    await Promise.all([
+      tx.insert(submissions).values({
+        treeId,
+        status: applied.status,
+        submittedByName: input.self.displayName,
+        anchorText: applied.anchorText,
+        anchorRelation: input.anchor.relation,
+        candidatePersonId: applied.candidatePersonId,
+        matchScore: applied.matchScore,
+        clusterPersonIds: applied.createdPersonIds,
+        payloadJson: {
+          placeholderPersonId: applied.placeholderPersonId,
+        },
+      }),
+      tx.insert(auditLogs).values({
+        treeId,
+        actorRole: "contributor",
+        action: "submit_branch",
+        snapshotJson: {
+          status: applied.status,
+          createdPersonIds: applied.createdPersonIds,
+        },
+      }),
+    ]);
+  });
+
+  const candidate = applied.candidatePersonId
+    ? applied.nextGraph.persons.find((p) => p.id === applied.candidatePersonId)
+    : undefined;
+
+  return {
+    status: applied.status,
+    message: applied.message,
+    createdPersonIds: applied.createdPersonIds,
+    matchCandidate:
+      candidate && applied.matchScore !== null
+        ? {
+            personId: candidate.id,
+            displayName: candidate.displayName,
+            score: applied.matchScore,
+          }
+        : undefined,
+  };
+}
+
+export async function performAdminReview(
+  treeId: string,
+  action: AdminReviewActionInput
+): Promise<void> {
+  const db = getDb();
+
+  if (!db) {
+    const store = readLocalStore();
+    const record = store.trees[treeId];
+    if (!record) throw new Error("Tree not found");
+
+    if (action.action === "keep_separate") {
+      const sub = record.submissions.find((s) => s.id === action.submissionId);
+      if (sub) sub.status = "approved";
+      writeLocalStore(store);
+      return;
+    }
+
+    if (action.action === "approve_merge") {
+      const sub = record.submissions.find((s) => s.id === action.submissionId);
+      if (!sub) throw new Error("Submission not found");
+      const stubId = sub.clusterPersonIds.find((id) =>
+        record.graph.persons.some((p) => p.id === id && p.isPlaceholder)
+      );
+      if (stubId) {
+        record.graph = mergePersons(record.graph, action.targetPersonId, stubId);
+      }
+      sub.status = "approved";
+      writeLocalStore(store);
+      return;
+    }
+
+    if (action.action === "link_persons") {
+      if (
+        action.relation === "child_of_anchor" &&
+        wouldCreateCycle(record.graph, action.anchorPersonId, action.subjectPersonId)
+      ) {
+        throw new Error("Cannot link: would create an ancestor cycle.");
+      }
+      if (
+        action.relation === "parent_of_anchor" &&
+        wouldCreateCycle(record.graph, action.subjectPersonId, action.anchorPersonId)
+      ) {
+        throw new Error("Cannot link: would create an ancestor cycle.");
+      }
+      record.graph = connectRelation(
+        record.graph,
+        action.subjectPersonId,
+        action.anchorPersonId,
+        action.relation
+      );
+      writeLocalStore(store);
+      return;
+    }
+  }
+
+  const loaded = await loadPostgresGraph(treeId);
+  if (!loaded) throw new Error("Tree not found");
+
+  if (action.action === "keep_separate") {
+    await db!
+      .update(submissions)
+      .set({ status: "approved" })
+      .where(and(eq(submissions.id, action.submissionId), eq(submissions.treeId, treeId)));
+    return;
+  }
+
+  if (action.action === "approve_merge") {
+    const [sub] = await db!
+      .select()
+      .from(submissions)
+      .where(and(eq(submissions.id, action.submissionId), eq(submissions.treeId, treeId)))
+      .limit(1);
+    if (!sub) throw new Error("Submission not found");
+
+    const stubId = (sub.clusterPersonIds ?? []).find((id) =>
+      loaded.graph.persons.some((p) => p.id === id && p.isPlaceholder)
+    );
+    await db!.transaction(async (tx) => {
+      if (stubId) {
+        const nextGraph = mergePersons(loaded.graph, action.targetPersonId, stubId);
+        await syncGraphInTx(tx, treeId, loaded.graph, nextGraph);
+      }
+
+      await Promise.all([
+        tx
+          .update(submissions)
+          .set({ status: "approved" })
+          .where(eq(submissions.id, sub.id)),
+        tx.insert(auditLogs).values({
+          treeId,
+          actorRole: "admin",
+          action: "approve_merge",
+          snapshotJson: { submissionId: sub.id, targetPersonId: action.targetPersonId },
+        }),
+      ]);
+    });
+    return;
+  }
+
+  if (action.action === "link_persons") {
+    const nextGraph = connectRelation(
+      loaded.graph,
+      action.subjectPersonId,
+      action.anchorPersonId,
+      action.relation
+    );
+    await db!.transaction(async (tx) => {
+      await syncGraphInTx(tx, treeId, loaded.graph, nextGraph);
+      await tx.insert(auditLogs).values({
+        treeId,
+        actorRole: "admin",
+        action: "link_persons",
+        snapshotJson: {
+          subjectPersonId: action.subjectPersonId,
+          anchorPersonId: action.anchorPersonId,
+          relation: action.relation,
+        },
+      });
+    });
+  }
+}
