@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { computeComponents, connectRelation, mergePersons } from "@/lib/graph/components";
+import {
+  computeComponents,
+  connectRelation,
+  deletePerson,
+  mergePersons,
+} from "@/lib/graph/components";
 import type { GraphState } from "@/lib/graph/types";
 
 describe("computeComponents and stitching", () => {
@@ -78,5 +83,35 @@ describe("computeComponents and stitching", () => {
     expect(graph.unions).toHaveLength(1);
     expect(graph.unions[0].partnerIds.sort()).toEqual(["gm", "gp"]);
     expect(graph.unions[0].childIds).toEqual(["mom"]);
+  });
+
+  it("deletes a person, prunes empty unions, and updates rootPersonId", () => {
+    const graph: GraphState = {
+      treeId: "t1",
+      title: "Delete Test",
+      rootPersonId: "gp",
+      persons: [
+        { id: "gp", treeId: "t1", displayName: "Grandpa", birthYear: 1940, gender: "male", bio: null, photoUrl: null, isLiving: false },
+        { id: "gm", treeId: "t1", displayName: "Grandma", birthYear: 1944, gender: "female", bio: null, photoUrl: null, isLiving: true },
+        { id: "mom", treeId: "t1", displayName: "Mom", birthYear: 1970, gender: "female", bio: null, photoUrl: null, isLiving: true },
+      ],
+      unions: [
+        { id: "u1", treeId: "t1", unionType: "marriage", startYear: 1965, partnerIds: ["gp", "gm"], childIds: ["mom"] },
+      ],
+    };
+
+    const afterDelete = deletePerson(graph, "gp");
+    expect(afterDelete.persons).toHaveLength(2);
+    expect(afterDelete.rootPersonId).not.toBe("gp");
+    expect(afterDelete.unions[0].partnerIds).toEqual(["gm"]);
+    expect(afterDelete.unions[0].childIds).toEqual(["mom"]);
+
+    // Deleting Mom too leaves only Grandma with 0 children -> marriage union is pruned
+    const afterDeleteMom = deletePerson(afterDelete, "mom");
+    expect(afterDeleteMom.persons).toHaveLength(1);
+    expect(afterDeleteMom.unions).toHaveLength(0);
+
+    // Deleting the last person throws cleanly
+    expect(() => deletePerson(afterDeleteMom, "gm")).toThrow(/last remaining/i);
   });
 });

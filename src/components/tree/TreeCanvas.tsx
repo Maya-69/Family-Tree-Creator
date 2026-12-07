@@ -406,6 +406,7 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
       />
 
       <PersonDrawer
+        key={selectedPerson?.id ?? "none"}
         person={selectedPerson}
         graph={bundle.graph}
         role={bundle.role}
@@ -426,6 +427,18 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
                   anchorPersonId,
                   relation,
                 });
+              }
+            : undefined
+        }
+        onDeletePerson={
+          bundle.role === "admin"
+            ? async (personId: string) => {
+                await handleAdminAction({
+                  action: "delete_person",
+                  personId,
+                });
+                setSelectedPersonId(null);
+                if (meId === personId) setMeId(null);
               }
             : undefined
         }

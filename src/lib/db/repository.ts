@@ -5,6 +5,7 @@ import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 import {
   computeComponents,
   connectRelation,
+  deletePerson,
   mergePersons,
 } from "@/lib/graph/components";
 import { wouldCreateCycle } from "@/lib/graph/cycle";
@@ -25,7 +26,7 @@ import type {
   createTreeSchema,
 } from "@/lib/security/validation";
 import type { z } from "zod";
-import { getDb, isDatabaseConfigured } from "./index";
+import { getDb, getSupabaseAdmin, isDatabaseConfigured } from "./index";
 import {
   auditLogs,
   inviteLinks,
@@ -1073,6 +1074,12 @@ export async function performAdminReview(
       writeLocalStore(store);
       return;
     }
+
+    if (action.action === "delete_person") {
+      record.graph = deletePerson(record.graph, action.personId);
+      writeLocalStore(store);
+      return;
+    }
   }
 
   const loaded = await loadPostgresGraph(treeId);
@@ -1139,5 +1146,41 @@ export async function performAdminReview(
         },
       });
     });
+    return;
+  }
+
+  if (action.action === "delete_person") {
+    const targetPerson = loaded.graph.persons.find((p) => p.id === action.personId);
+    const nextGraph = deletePerson(loaded.graph, action.personId);
+
+    await db!.transaction(async (tx) => {
+      await syncGraphInTx(tx, treeId, loaded.graph, nextGraph);
+      const ops: Promise<unknown>[] = [
+        tx.insert(auditLogs).values({
+          treeId,
+          actorRole: "admin",
+          action: "delete_person",
+          snapshotJson: { deletedPerson: targetPerson ?? { id: action.personId } },
+        }),
+      ];
+      if (loaded.graph.rootPersonId !== nextGraph.rootPersonId) {
+        ops.push(
+          tx
+            .update(trees)
+            .set({ rootPersonId: nextGraph.rootPersonId })
+            .where(eq(trees.id, treeId))
+        );
+      }
+      await Promise.all(ops);
+    });
+
+    const match = targetPerson?.photoUrl?.match(
+      /\/api\/uploads\/photo\/([0-9a-f-]{36}\.webp)$/i
+    );
+    const supabase = getSupabaseAdmin();
+    if (match && supabase) {
+      const bucket = process.env.SUPABASE_STORAGE_BUCKET || "tree-photos";
+      await supabase.storage.from(bucket).remove([`avatars/${match[1]}`]).catch(() => {});
+    }
   }
 }

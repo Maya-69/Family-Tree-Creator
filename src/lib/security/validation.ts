@@ -91,4 +91,8 @@ export const adminReviewActionSchema = z.discriminatedUnion("action", [
     anchorPersonId: z.string().trim().min(1),
     relation: anchorRelationSchema,
   }),
+  z.object({
+    action: z.literal("delete_person"),
+    personId: z.string().trim().min(1),
+  }),
 ]);

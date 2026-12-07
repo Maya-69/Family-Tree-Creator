@@ -362,3 +362,42 @@ export function mergePersons(
     unions,
   };
 }
+
+/**
+ * Removes `personId` from the graph, strips their union memberships,
+ * and prunes degenerate unions (e.g. empty unions or 1-member non-parent unions).
+ */
+export function deletePerson(graph: GraphState, personId: string): GraphState {
+  const exists = graph.persons.some((p) => p.id === personId);
+  if (!exists) {
+    throw new Error("Person not found in this tree.");
+  }
+  if (graph.persons.length <= 1) {
+    throw new Error("Cannot delete the last remaining person in the tree.");
+  }
+
+  const persons = graph.persons.filter((p) => p.id !== personId);
+  const unions = graph.unions
+    .map((u) => ({
+      ...u,
+      partnerIds: u.partnerIds.filter((id) => id !== personId),
+      childIds: u.childIds.filter((id) => id !== personId),
+    }))
+    .filter((u) => {
+      // Keep union only if it still connects >= 2 people or represents a parent->child link
+      if (u.partnerIds.length >= 2) return true;
+      if (u.partnerIds.length === 1 && u.childIds.length >= 1) return true;
+      if (u.partnerIds.length === 0 && u.childIds.length >= 2) return true;
+      return false;
+    });
+
+  const nextRootPersonId =
+    graph.rootPersonId === personId ? persons[0]?.id ?? null : graph.rootPersonId;
+
+  return {
+    ...graph,
+    rootPersonId: nextRootPersonId,
+    persons,
+    unions,
+  };
+}

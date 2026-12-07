@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import Image from "next/image";
-import { ArrowRight, Link2, Sparkles, UserCheck, Users, X } from "lucide-react";
+import { ArrowRight, Link2, Sparkles, Trash2, UserCheck, Users, X } from "lucide-react";
 import { computeKinship } from "@/lib/graph/kinship";
 import type {
   AnchorRelationType,
@@ -24,6 +24,7 @@ interface PersonDrawerProps {
     anchorId: string,
     relation: AnchorRelationType
   ) => Promise<void>;
+  onDeletePerson?: (personId: string) => Promise<void>;
 }
 
 export function PersonDrawer({
@@ -35,12 +36,16 @@ export function PersonDrawer({
   onSelectPerson,
   onClose,
   onLinkPerson,
+  onDeletePerson,
 }: PersonDrawerProps) {
   const [linkTargetId, setLinkTargetId] = useState("");
   const [linkRelation, setLinkRelation] =
     useState<AnchorRelationType>("child_of_anchor");
   const [linking, setLinking] = useState(false);
   const [linkError, setLinkError] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   if (!person) return null;
 
@@ -260,6 +265,64 @@ export function PersonDrawer({
               {linking ? "Connecting..." : "Connect Branch"}
             </button>
           </div>
+        </div>
+      )}
+
+      {role === "admin" && onDeletePerson && graph.persons.length > 1 && (
+        <div className="mt-4 rounded-2xl border border-rose-200 bg-rose-50/50 p-3.5">
+          {!confirmDelete ? (
+            <button
+              type="button"
+              onClick={() => {
+                setDeleteError(null);
+                setConfirmDelete(true);
+              }}
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-white px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Delete {person.displayName}
+            </button>
+          ) : (
+            <div className="space-y-2">
+              <p className="text-xs font-semibold text-rose-900">
+                Remove {person.displayName} from this tree?
+              </p>
+              {deleteError && (
+                <p className="text-xs text-rose-700">{deleteError}</p>
+              )}
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={async () => {
+                    setDeleting(true);
+                    setDeleteError(null);
+                    try {
+                      await onDeletePerson(person.id);
+                      setConfirmDelete(false);
+                    } catch (err) {
+                      setDeleteError(
+                        err instanceof Error ? err.message : "Delete failed."
+                      );
+                    } finally {
+                      setDeleting(false);
+                    }
+                  }}
+                  className="flex-1 rounded-xl bg-rose-600 px-3 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+                >
+                  {deleting ? "Deleting..." : "Yes, Delete"}
+                </button>
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={() => setConfirmDelete(false)}
+                  className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>
