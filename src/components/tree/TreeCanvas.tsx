@@ -377,8 +377,8 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
             }
           }}
           fitView
-          fitViewOptions={{ padding: 0.3 }}
-          minZoom={0.15}
+          fitViewOptions={{ padding: 0.25, minZoom: 0.04 }}
+          minZoom={0.04}
           maxZoom={2.2}
           proOptions={{ hideAttribution: true }}
         >

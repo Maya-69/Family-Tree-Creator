@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
   ArrowRight,
@@ -58,6 +59,8 @@ export function JoinForm({
   treeTitle,
   existingPersons,
 }: JoinFormProps) {
+  const router = useRouter();
+  const [personsList, setPersonsList] = useState<PersonNode[]>(existingPersons);
   const [step, setStep] = useState<1 | 2 | 3>(1);
 
   // Step 1: Primary person being added
@@ -80,7 +83,7 @@ export function JoinForm({
   const [anchorRelation, setAnchorRelation] =
     useState<AnchorRelationType>("child_of_anchor");
   const [anchorMode, setAnchorMode] = useState<"search" | "typed" | "unlinked">(
-    existingPersons.length > 0 ? "search" : "unlinked"
+    personsList.length > 0 ? "search" : "unlinked"
   );
   const [anchorQuery, setAnchorQuery] = useState("");
   const [selectedAnchor, setSelectedAnchor] = useState<PersonNode | null>(null);
@@ -96,8 +99,8 @@ export function JoinForm({
   } | null>(null);
 
   const filteredAnchors = useMemo(
-    () => searchPersons(existingPersons, anchorQuery, 6),
-    [existingPersons, anchorQuery]
+    () => searchPersons(personsList, anchorQuery, 8),
+    [personsList, anchorQuery]
   );
 
   async function uploadPhotoFile(file: File): Promise<string> {
@@ -280,6 +283,15 @@ export function JoinForm({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? "Could not save submission.");
       setResult({ status: data.status, message: data.message });
+      router.refresh();
+      fetch(`/api/trees/${token}`, { cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((bundle) => {
+          if (bundle?.graph?.persons) {
+            setPersonsList(bundle.graph.persons);
+          }
+        })
+        .catch(() => {});
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : "Submission failed.");
     } finally {
