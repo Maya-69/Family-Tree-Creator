@@ -1,0 +1,299 @@
+"use client";
+
+import { useState } from "react";
+import Image from "next/image";
+import { ArrowRight, Link2, Sparkles, UserCheck, Users, X } from "lucide-react";
+import { computeKinship } from "@/lib/graph/kinship";
+import type {
+  AnchorRelationType,
+  GraphState,
+  InviteRole,
+  PersonNode,
+} from "@/lib/graph/types";
+
+interface PersonDrawerProps {
+  person: PersonNode | null;
+  graph: GraphState;
+  role: InviteRole;
+  meId: string | null;
+  onSetAsMe: (personId: string) => void;
+  onSelectPerson: (personId: string) => void;
+  onClose: () => void;
+  onLinkPerson?: (
+    subjectId: string,
+    anchorId: string,
+    relation: AnchorRelationType
+  ) => Promise<void>;
+}
+
+export function PersonDrawer({
+  person,
+  graph,
+  role,
+  meId,
+  onSetAsMe,
+  onSelectPerson,
+  onClose,
+  onLinkPerson,
+}: PersonDrawerProps) {
+  const [linkTargetId, setLinkTargetId] = useState("");
+  const [linkRelation, setLinkRelation] =
+    useState<AnchorRelationType>("child_of_anchor");
+  const [linking, setLinking] = useState(false);
+  const [linkError, setLinkError] = useState<string | null>(null);
+
+  if (!person) return null;
+
+  const personMap = new Map(graph.persons.map((p) => [p.id, p]));
+  const kinship = meId ? computeKinship(graph, meId, person.id) : null;
+
+  const parents: PersonNode[] = [];
+  const partners: PersonNode[] = [];
+  const children: PersonNode[] = [];
+
+  for (const u of graph.unions) {
+    if (u.childIds.includes(person.id)) {
+      for (const pid of u.partnerIds) {
+        const p = personMap.get(pid);
+        if (p && !parents.some((x) => x.id === p.id)) parents.push(p);
+      }
+    }
+    if (u.partnerIds.includes(person.id)) {
+      for (const pid of u.partnerIds) {
+        if (pid === person.id) continue;
+        const p = personMap.get(pid);
+        if (p && !partners.some((x) => x.id === p.id)) partners.push(p);
+      }
+      for (const cid of u.childIds) {
+        const c = personMap.get(cid);
+        if (c && !children.some((x) => x.id === c.id)) children.push(c);
+      }
+    }
+  }
+
+  async function handleAdminBridge() {
+    if (!person || !linkTargetId || !onLinkPerson) return;
+    setLinking(true);
+    setLinkError(null);
+    try {
+      await onLinkPerson(person.id, linkTargetId, linkRelation);
+      setLinkTargetId("");
+    } catch (err) {
+      setLinkError(err instanceof Error ? err.message : "Could not link.");
+    } finally {
+      setLinking(false);
+    }
+  }
+
+  return (
+    <div className="fixed inset-x-0 bottom-0 z-40 max-h-[82vh] overflow-y-auto rounded-t-3xl border-t border-slate-200 bg-white p-5 shadow-2xl md:inset-auto md:top-24 md:bottom-4 md:right-4 md:w-96 md:max-h-[calc(100vh-7rem)] md:rounded-2xl md:border">
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex items-center gap-3">
+          {person.photoUrl ? (
+            <Image
+              src={person.photoUrl}
+              alt={person.displayName}
+              width={56}
+              height={56}
+              unoptimized
+              className="h-14 w-14 rounded-full object-cover ring-2 ring-teal-500/30"
+            />
+          ) : (
+            <div className="flex h-14 w-14 items-center justify-center rounded-full bg-teal-700 text-lg font-bold text-white">
+              {person.displayName.slice(0, 2).toUpperCase()}
+            </div>
+          )}
+          <div>
+            <h2 className="text-lg font-bold text-slate-900">
+              {person.displayName}
+            </h2>
+            <p className="text-xs text-slate-500">
+              {person.birthDate
+                ? `Born ${person.birthDate}`
+                : person.birthYear
+                  ? `Born ${person.birthYear}`
+                  : "Birth year not listed"}
+              {!person.isLiving ? " · In loving memory" : ""}
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          className="rounded-full p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+          aria-label="Close person details"
+        >
+          <X className="h-5 w-5" />
+        </button>
+      </div>
+
+      {/* Set as Me button */}
+      <div className="mt-4 flex flex-wrap gap-2">
+        <button
+          type="button"
+          onClick={() => onSetAsMe(person.id)}
+          className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition ${
+            meId === person.id
+              ? "bg-teal-700 text-white"
+              : "bg-teal-50 text-teal-800 hover:bg-teal-100"
+          }`}
+        >
+          <UserCheck className="h-4 w-4" />
+          {meId === person.id ? "Viewing tree as this person" : "Set as Me"}
+        </button>
+      </div>
+
+      {/* Kinship Path Finder Box */}
+      {meId && (
+        <div className="mt-4 rounded-2xl border border-teal-200 bg-teal-50/70 p-3.5">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-teal-900">
+            <Sparkles className="h-4 w-4 text-teal-700" />
+            Relationship to You
+          </div>
+          {kinship ? (
+            <>
+              <p className="mt-1 text-base font-bold text-teal-950">
+                {kinship.label}
+              </p>
+              <div className="mt-2 flex flex-wrap items-center gap-1 text-xs text-teal-800">
+                {kinship.path.map((step, idx) => (
+                  <span key={`${step.personId}-${idx}`} className="inline-flex items-center gap-1">
+                    {idx > 0 && <ArrowRight className="h-3 w-3 text-teal-500" />}
+                    <button
+                      type="button"
+                      onClick={() => onSelectPerson(step.personId)}
+                      className="rounded bg-white/80 px-1.5 py-0.5 font-medium hover:bg-white"
+                    >
+                      {step.displayName}
+                    </button>
+                  </span>
+                ))}
+              </div>
+            </>
+          ) : (
+            <p className="mt-1 text-xs text-slate-600">
+              Not connected to your branch yet — still waiting for a bridging relative.
+            </p>
+          )}
+        </div>
+      )}
+
+      {person.bio && (
+        <p className="mt-4 rounded-xl bg-slate-50 p-3 text-sm text-slate-700">
+          {person.bio}
+        </p>
+      )}
+
+      {/* Immediate Family Links */}
+      <div className="mt-5 space-y-3">
+        <RelationGroup
+          title="Parents"
+          items={parents}
+          onSelect={onSelectPerson}
+        />
+        <RelationGroup
+          title="Spouse / Partner"
+          items={partners}
+          onSelect={onSelectPerson}
+        />
+        <RelationGroup
+          title="Children"
+          items={children}
+          onSelect={onSelectPerson}
+        />
+      </div>
+
+      {/* Admin manual bridge tool */}
+      {role === "admin" && onLinkPerson && (
+        <div className="mt-6 rounded-2xl border border-slate-200 bg-slate-50 p-3.5">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+            <Link2 className="h-4 w-4 text-slate-600" />
+            Admin: Connect to Another Relative
+          </div>
+          <div className="mt-2.5 space-y-2">
+            <select
+              value={linkRelation}
+              onChange={(e) =>
+                setLinkRelation(e.target.value as AnchorRelationType)
+              }
+              className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-800"
+            >
+              <option value="child_of_anchor">
+                {person.displayName} is Child of...
+              </option>
+              <option value="parent_of_anchor">
+                {person.displayName} is Parent of...
+              </option>
+              <option value="sibling_of_anchor">
+                {person.displayName} is Sibling of...
+              </option>
+              <option value="spouse_of_anchor">
+                {person.displayName} is Spouse/Partner of...
+              </option>
+            </select>
+
+            <select
+              value={linkTargetId}
+              onChange={(e) => setLinkTargetId(e.target.value)}
+              className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-800"
+            >
+              <option value="">Choose person in tree...</option>
+              {graph.persons
+                .filter((p) => p.id !== person.id)
+                .map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.displayName} {p.birthYear ? `(${p.birthYear})` : ""}
+                  </option>
+                ))}
+            </select>
+
+            {linkError && (
+              <p className="text-xs font-medium text-rose-600">{linkError}</p>
+            )}
+
+            <button
+              type="button"
+              disabled={!linkTargetId || linking}
+              onClick={handleAdminBridge}
+              className="w-full rounded-xl bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-40"
+            >
+              {linking ? "Connecting..." : "Connect Branch"}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function RelationGroup({
+  title,
+  items,
+  onSelect,
+}: {
+  title: string;
+  items: PersonNode[];
+  onSelect: (id: string) => void;
+}) {
+  if (items.length === 0) return null;
+  return (
+    <div>
+      <h3 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400">
+        <Users className="h-3.5 w-3.5" />
+        {title}
+      </h3>
+      <div className="mt-1.5 flex flex-wrap gap-1.5">
+        {items.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            onClick={() => onSelect(item.id)}
+            className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-800 hover:border-teal-400 hover:bg-teal-50"
+          >
+            {item.displayName}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}

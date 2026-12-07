@@ -1,0 +1,471 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import {
+  Background,
+  Controls,
+  MiniMap,
+  ReactFlow,
+  ReactFlowProvider,
+  useReactFlow,
+  type Edge,
+  type Node,
+} from "@xyflow/react";
+import "@xyflow/react/dist/style.css";
+import {
+  GitMerge,
+  Layers,
+  Plus,
+  Search,
+  Share2,
+  Sparkles,
+  TreePine,
+  X,
+} from "lucide-react";
+import type { TreeBundle } from "@/lib/db/repository";
+import { computeKinship } from "@/lib/graph/kinship";
+import {
+  buildTreeLayout,
+  type PersonFlowData,
+  type UnionFlowData,
+} from "@/lib/graph/layout";
+import { searchPersons } from "@/lib/graph/matcher";
+import type { AnchorRelationType, PersonNode as PersonModel } from "@/lib/graph/types";
+import { FloatingTray } from "./FloatingTray";
+import { PersonDrawer } from "./PersonDrawer";
+import { PersonNode } from "./PersonNode";
+import { ReviewQueueModal } from "./ReviewQueueModal";
+import { ShareModal } from "./ShareModal";
+import { UnionNode } from "./UnionNode";
+
+const nodeTypes = {
+  personNode: PersonNode,
+  unionNode: UnionNode,
+};
+
+interface TreeCanvasInnerProps {
+  token: string;
+  initialBundle: TreeBundle;
+}
+
+function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
+  const { fitView } = useReactFlow();
+  const [bundle, setBundle] = useState<TreeBundle>(initialBundle);
+  const [activeClusterId, setActiveClusterId] = useState<string>(
+    initialBundle.components[0]?.componentId ?? ""
+  );
+  const [selectedPersonId, setSelectedPersonId] = useState<string | null>(null);
+  const [meId, setMeId] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [trayOpen, setTrayOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [reviewOpen, setReviewOpen] = useState(false);
+
+  const [layoutState, setLayoutState] = useState<{
+    key: string;
+    nodes: Node<PersonFlowData | UnionFlowData>[];
+    edges: Edge[];
+  } | null>(null);
+
+  const refreshBundle = useCallback(async () => {
+    const res = await fetch(`/api/trees/${token}`, { cache: "no-store" });
+    if (!res.ok) return;
+    const next: TreeBundle = await res.json();
+    setBundle(next);
+    if (!next.components.some((c) => c.componentId === activeClusterId)) {
+      setActiveClusterId(next.components[0]?.componentId ?? "");
+    }
+  }, [token, activeClusterId]);
+
+  const activeCluster = useMemo(
+    () =>
+      bundle.components.find((c) => c.componentId === activeClusterId) ??
+      bundle.components[0],
+    [bundle.components, activeClusterId]
+  );
+
+  const kinshipLabels = useMemo(() => {
+    const map = new Map<string, string>();
+    if (!meId) return map;
+    for (const p of bundle.graph.persons) {
+      if (p.id === meId) continue;
+      const res = computeKinship(bundle.graph, meId, p.id);
+      if (res) map.set(p.id, res.label);
+    }
+    return map;
+  }, [bundle.graph, meId]);
+
+  const layoutKey = `${bundle.graph.persons.length}:${bundle.graph.unions.length}:${activeCluster?.componentId ?? ""}:${meId ?? ""}:${selectedPersonId ?? ""}`;
+  const layoutLoading = layoutState?.key !== layoutKey;
+  const nodes = layoutState?.nodes ?? [];
+  const edges = layoutState?.edges ?? [];
+
+  useEffect(() => {
+    let cancelled = false;
+    const filterSet = activeCluster
+      ? new Set(activeCluster.personIds)
+      : undefined;
+
+    buildTreeLayout(bundle.graph, {
+      personIdsFilter: filterSet,
+      meId,
+      highlightedId: selectedPersonId,
+      kinshipLabels,
+    })
+      .then((res) => {
+        if (cancelled) return;
+        setLayoutState({
+          key: layoutKey,
+          nodes: res.nodes,
+          edges: res.edges,
+        });
+        requestAnimationFrame(() => {
+          fitView({ padding: 0.3, duration: 350 });
+        });
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setLayoutState((prev) => ({
+            key: layoutKey,
+            nodes: prev?.nodes ?? [],
+            edges: prev?.edges ?? [],
+          }));
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    bundle.graph,
+    activeCluster,
+    meId,
+    selectedPersonId,
+    kinshipLabels,
+    layoutKey,
+    fitView,
+  ]);
+
+  const searchResults = useMemo(
+    () => (searchQuery.trim() ? searchPersons(bundle.graph.persons, searchQuery, 8) : []),
+    [bundle.graph.persons, searchQuery]
+  );
+
+  const selectedPerson: PersonModel | null = useMemo(
+    () => bundle.graph.persons.find((p) => p.id === selectedPersonId) ?? null,
+    [bundle.graph.persons, selectedPersonId]
+  );
+
+  const mePerson = useMemo(
+    () => bundle.graph.persons.find((p) => p.id === meId) ?? null,
+    [bundle.graph.persons, meId]
+  );
+
+  const waitingCount = bundle.components.filter((c) => !c.isMain).length;
+  const reviewCount = bundle.submissions.filter(
+    (s) => s.status === "needs_review"
+  ).length;
+
+  function focusPerson(personId: string) {
+    const ownerCluster = bundle.components.find((c) =>
+      c.personIds.includes(personId)
+    );
+    if (ownerCluster && ownerCluster.componentId !== activeClusterId) {
+      setActiveClusterId(ownerCluster.componentId);
+    }
+    setSelectedPersonId(personId);
+    setSearchOpen(false);
+    setSearchQuery("");
+    setTimeout(() => {
+      fitView({ nodes: [{ id: personId }], padding: 0.9, duration: 450 });
+    }, 120);
+  }
+
+  async function handleAdminAction(payload: Record<string, unknown>) {
+    const res = await fetch(`/api/trees/${token}/review`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error ?? "Action failed");
+    }
+    await refreshBundle();
+  }
+
+  return (
+    <div className="relative flex h-[100dvh] w-full flex-col overflow-hidden bg-[#FAF8F3]">
+      {/* Responsive Top Navigation Bar */}
+      <header className="z-20 border-b border-slate-200/80 bg-white/95 px-3 py-2.5 backdrop-blur sm:px-5">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2.5">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <Link
+              href="/"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-teal-700 text-white shadow-xs"
+              title="KinWeave Home"
+            >
+              <TreePine className="h-5 w-5" />
+            </Link>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h1 className="truncate text-sm font-bold text-slate-900 sm:text-base">
+                  {bundle.graph.title}
+                </h1>
+                {!bundle.cloudMode && (
+                  <span className="hidden rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800 sm:inline-block">
+                    Local Demo
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-500">
+                {bundle.graph.persons.length} members ·{" "}
+                {activeCluster?.isMain
+                  ? "Main Tree"
+                  : activeCluster?.label ?? "Branch"}
+              </p>
+            </div>
+          </div>
+
+          {/* Search input */}
+          <div className="relative order-3 w-full sm:order-2 sm:w-64 md:w-72">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              value={searchQuery}
+              onFocus={() => setSearchOpen(true)}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setSearchOpen(true);
+              }}
+              placeholder="Find person by name..."
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pl-9 pr-8 text-xs text-slate-900 outline-none transition focus:border-teal-500 focus:bg-white sm:text-sm"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery("");
+                  setSearchOpen(false);
+                }}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+
+            {searchOpen && searchResults.length > 0 && (
+              <div className="absolute left-0 right-0 top-full z-50 mt-1.5 max-h-60 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl">
+                {searchResults.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => focusPerson(p.id)}
+                    className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-xs hover:bg-teal-50"
+                  >
+                    <span className="font-semibold text-slate-900">
+                      {p.displayName}
+                    </span>
+                    <span className="text-slate-400">
+                      {p.birthYear ? `b. ${p.birthYear}` : ""}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Action Buttons */}
+          <div className="order-2 flex items-center gap-1.5 sm:order-3 sm:gap-2">
+            <button
+              type="button"
+              onClick={() => setTrayOpen((v) => !v)}
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-semibold transition ${
+                waitingCount > 0
+                  ? "border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100"
+                  : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+              }`}
+            >
+              <Layers className="h-4 w-4" />
+              <span className="hidden md:inline">Waiting</span>
+              <span className="rounded-full bg-white/90 px-1.5 py-0.2 text-[10px] font-bold">
+                {waitingCount}
+              </span>
+            </button>
+
+            {bundle.role === "admin" && (
+              <button
+                type="button"
+                onClick={() => setReviewOpen(true)}
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-semibold transition ${
+                  reviewCount > 0
+                    ? "border-rose-300 bg-rose-50 text-rose-900 hover:bg-rose-100"
+                    : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                }`}
+              >
+                <GitMerge className="h-4 w-4" />
+                <span className="hidden md:inline">Review</span>
+                {reviewCount > 0 && (
+                  <span className="rounded-full bg-rose-600 px-1.5 py-0.2 text-[10px] font-bold text-white">
+                    {reviewCount}
+                  </span>
+                )}
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setShareOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              <Share2 className="h-4 w-4" />
+              <span className="hidden sm:inline">Share</span>
+            </button>
+
+            {bundle.role !== "viewer" && (
+              <Link
+                href={`/t/${token}/join`}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-3 py-2 text-xs font-semibold text-white shadow-xs hover:bg-teal-800"
+              >
+                <Plus className="h-4 w-4" />
+                <span>Add Family</span>
+              </Link>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {/* Active Kinship Bar */}
+      {mePerson && (
+        <div className="z-10 flex items-center justify-between bg-teal-900 px-4 py-1.5 text-xs text-white">
+          <span className="flex items-center gap-1.5 truncate">
+            <Sparkles className="h-3.5 w-3.5 text-teal-300" />
+            Viewing relationships as{" "}
+            <strong className="font-bold">{mePerson.displayName}</strong> — tap
+            any relative to see the exact path!
+          </span>
+          <button
+            type="button"
+            onClick={() => setMeId(null)}
+            className="shrink-0 rounded-lg bg-white/15 px-2 py-0.5 font-semibold hover:bg-white/25"
+          >
+            Clear
+          </button>
+        </div>
+      )}
+
+      {/* Main Pan / Zoom Graph Canvas */}
+      <div className="relative flex-1">
+        {layoutLoading && (
+          <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-[#FAF8F3]/60 backdrop-blur-[1px]">
+            <div className="rounded-2xl bg-white px-4 py-2 text-xs font-semibold text-slate-600 shadow">
+              Laying out generations...
+            </div>
+          </div>
+        )}
+
+        <ReactFlow
+          nodes={nodes}
+          edges={edges}
+          nodeTypes={nodeTypes}
+          className="bg-[#FAF8F3]"
+          onNodeClick={(_event, node) => {
+            if (node.type === "personNode") {
+              setSelectedPersonId(node.id);
+            }
+          }}
+          fitView
+          fitViewOptions={{ padding: 0.3 }}
+          minZoom={0.15}
+          maxZoom={2.2}
+          proOptions={{ hideAttribution: true }}
+        >
+          <Background color="#d6d3c9" gap={24} size={1.2} />
+          <Controls className="!rounded-xl !border-slate-200 !bg-white !shadow-md" />
+          <MiniMap
+            className="hidden !rounded-xl !border-slate-200 !bg-white/95 sm:block"
+            nodeColor={(n) =>
+              ((n.data as PersonFlowData | undefined)?.branchColor as string) ??
+              "#0f766e"
+            }
+          />
+        </ReactFlow>
+      </div>
+
+      {/* Side Drawers & Modals */}
+      <FloatingTray
+        open={trayOpen}
+        clusters={bundle.components}
+        activeClusterId={activeCluster?.componentId ?? ""}
+        graph={bundle.graph}
+        onSelectCluster={(id) => setActiveClusterId(id)}
+        onFocusPerson={focusPerson}
+        onClose={() => setTrayOpen(false)}
+      />
+
+      <PersonDrawer
+        person={selectedPerson}
+        graph={bundle.graph}
+        role={bundle.role}
+        meId={meId}
+        onSetAsMe={(id) => setMeId(id)}
+        onSelectPerson={(id) => focusPerson(id)}
+        onClose={() => setSelectedPersonId(null)}
+        onLinkPerson={
+          bundle.role === "admin"
+            ? async (
+                subjectPersonId: string,
+                anchorPersonId: string,
+                relation: AnchorRelationType
+              ) => {
+                await handleAdminAction({
+                  action: "link_persons",
+                  subjectPersonId,
+                  anchorPersonId,
+                  relation,
+                });
+              }
+            : undefined
+        }
+      />
+
+      <ShareModal
+        open={shareOpen}
+        treeTitle={bundle.graph.title}
+        currentToken={token}
+        role={bundle.role}
+        onClose={() => setShareOpen(false)}
+      />
+
+      <ReviewQueueModal
+        open={reviewOpen}
+        submissions={bundle.submissions}
+        graph={bundle.graph}
+        onApproveMerge={async (submissionId, targetPersonId) => {
+          await handleAdminAction({
+            action: "approve_merge",
+            submissionId,
+            targetPersonId,
+          });
+        }}
+        onKeepSeparate={async (submissionId) => {
+          await handleAdminAction({
+            action: "keep_separate",
+            submissionId,
+          });
+        }}
+        onClose={() => setReviewOpen(false)}
+      />
+    </div>
+  );
+}
+
+export function TreeCanvas(props: TreeCanvasInnerProps) {
+  return (
+    <ReactFlowProvider>
+      <TreeCanvasInner {...props} />
+    </ReactFlowProvider>
+  );
+}
