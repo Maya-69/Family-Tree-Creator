@@ -99,6 +99,7 @@ export interface KinshipResult {
   meId: string;
   targetId: string;
   label: string;
+  canonicalKey?: string;
   lineageSide: KinshipLineageSide;
   viaParentName?: string | null;
   upSteps: number;

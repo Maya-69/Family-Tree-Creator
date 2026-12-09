@@ -1,4 +1,6 @@
+import type { CanonicalKinshipKey } from "./kinship-i18n";
 import type {
+  GenderOption,
   GraphState,
   KinshipLineageSide,
   KinshipResult,
@@ -131,11 +133,180 @@ function formatBloodLabel(
   return `${sidePrefix}${ordinal(degree)} Cousin${formatRemoved(removed)}`;
 }
 
+function resolveBloodCanonicalKey(
+  personById: Map<string, PersonNode>,
+  me: PersonNode,
+  target: PersonNode,
+  up: number,
+  down: number,
+  side: KinshipLineageSide,
+  isHalfSibling: boolean,
+  path: KinshipStep[]
+): CanonicalKinshipKey | undefined {
+  const tg: GenderOption = target.gender;
+
+  if (up === 0 && down === 0) return "self";
+  if (up === 1 && down === 0) {
+    return tg === "male" ? "father" : tg === "female" ? "mother" : "parent";
+  }
+  if (up === 0 && down === 1) {
+    return tg === "male" ? "son" : tg === "female" ? "daughter" : "child";
+  }
+  if (up === 2 && down === 0) {
+    if (side === "paternal") {
+      return tg === "male"
+        ? "paternal_grandfather"
+        : tg === "female"
+          ? "paternal_grandmother"
+          : "paternal_grandparent";
+    }
+    if (side === "maternal") {
+      return tg === "male"
+        ? "maternal_grandfather"
+        : tg === "female"
+          ? "maternal_grandmother"
+          : "maternal_grandparent";
+    }
+    return tg === "male"
+      ? "grandfather"
+      : tg === "female"
+        ? "grandmother"
+        : "grandparent";
+  }
+  if (up === 0 && down === 2) {
+    return tg === "male"
+      ? "grandson"
+      : tg === "female"
+        ? "granddaughter"
+        : "grandchild";
+  }
+
+  if (up === 1 && down === 1) {
+    if (isHalfSibling) {
+      if (side === "maternal") {
+        return tg === "male"
+          ? "half_brother_maternal"
+          : tg === "female"
+            ? "half_sister_maternal"
+            : "half_sibling_maternal";
+      }
+      if (side === "paternal") {
+        return tg === "male"
+          ? "half_brother_paternal"
+          : tg === "female"
+            ? "half_sister_paternal"
+            : "half_sibling_paternal";
+      }
+      return "half_sibling";
+    }
+    const older =
+      me.birthYear !== null && target.birthYear !== null
+        ? target.birthYear < me.birthYear
+        : null;
+    if (tg === "male") {
+      return older === true
+        ? "elder_brother"
+        : older === false
+          ? "younger_brother"
+          : "brother";
+    }
+    if (tg === "female") {
+      return older === true
+        ? "elder_sister"
+        : older === false
+          ? "younger_sister"
+          : "sister";
+    }
+    return "sibling";
+  }
+
+  if (up === 2 && down === 1) {
+    const parent = path[1] ? personById.get(path[1].personId) : undefined;
+    if (side === "paternal") {
+      if (tg === "male") {
+        if (parent?.birthYear && target.birthYear) {
+          return target.birthYear < parent.birthYear
+            ? "paternal_uncle_elder"
+            : "paternal_uncle_younger";
+        }
+        return "paternal_uncle";
+      }
+      if (tg === "female") return "paternal_aunt_blood";
+    }
+    if (side === "maternal") {
+      if (tg === "male") return "maternal_uncle";
+      if (tg === "female") return "maternal_aunt_blood";
+    }
+    return "aunt_uncle";
+  }
+
+  if (up === 1 && down === 2) {
+    const sib = path[1] ? personById.get(path[1].personId) : undefined;
+    if (sib?.gender === "male") {
+      return tg === "male"
+        ? "nephew_brother_side"
+        : tg === "female"
+          ? "niece_brother_side"
+          : "niece_nephew";
+    }
+    if (sib?.gender === "female") {
+      return tg === "male"
+        ? "nephew_sister_side"
+        : tg === "female"
+          ? "niece_sister_side"
+          : "niece_nephew";
+    }
+    return tg === "male" ? "nephew" : tg === "female" ? "niece" : "niece_nephew";
+  }
+
+  // 1st Cousin (up === 2 && down === 2): path = [me, parent, gp, parentSibling, target]
+  if (up === 2 && down === 2) {
+    const parentSibling = path[3] ? personById.get(path[3].personId) : undefined;
+    if (side === "paternal") {
+      if (parentSibling?.gender === "male") {
+        return tg === "male"
+          ? "cousin_paternal_uncle_son"
+          : tg === "female"
+            ? "cousin_paternal_uncle_daughter"
+            : "cousin_paternal";
+      }
+      if (parentSibling?.gender === "female") {
+        return tg === "male"
+          ? "cousin_paternal_aunt_son"
+          : tg === "female"
+            ? "cousin_paternal_aunt_daughter"
+            : "cousin_paternal";
+      }
+      return "cousin_paternal";
+    }
+    if (side === "maternal") {
+      if (parentSibling?.gender === "male") {
+        return tg === "male"
+          ? "cousin_maternal_uncle_son"
+          : tg === "female"
+            ? "cousin_maternal_uncle_daughter"
+            : "cousin_maternal";
+      }
+      if (parentSibling?.gender === "female") {
+        return tg === "male"
+          ? "cousin_maternal_aunt_son"
+          : tg === "female"
+            ? "cousin_maternal_aunt_daughter"
+            : "cousin_maternal";
+      }
+      return "cousin_maternal";
+    }
+    return "cousin";
+  }
+
+  return undefined;
+}
+
 /**
  * Finds the shortest blood kinship path (only `up*` then `down*`), distinguishing:
  * - Full Siblings vs Half-Siblings (shared 1 parent or distinct unions) vs Step-Siblings
  * - Maternal (Mom's side) vs Paternal (Dad's side) lineages
- * Falls back to marriage/in-law paths if no blood path exists.
+ * - CanonicalKinshipKey for single-source multi-language translation (EN / HI / MR)
  */
 export function computeKinship(
   graph: GraphState,
@@ -143,13 +314,16 @@ export function computeKinship(
   targetId: string
 ): KinshipResult | null {
   const personById = new Map(graph.persons.map((p) => [p.id, p]));
-  if (!personById.has(meId) || !personById.has(targetId)) return null;
+  const me = personById.get(meId);
+  const target = personById.get(targetId);
+  if (!me || !target) return null;
 
   if (meId === targetId) {
     return {
       meId,
       targetId,
       label: "Self",
+      canonicalKey: "self",
       lineageSide: "self",
       viaParentName: null,
       upSteps: 0,
@@ -158,7 +332,7 @@ export function computeKinship(
       path: [
         {
           personId: meId,
-          displayName: personById.get(meId)!.displayName,
+          displayName: me.displayName,
           edge: "start",
         },
       ],
@@ -167,7 +341,6 @@ export function computeKinship(
 
   const adj = buildKinshipAdjacency(graph);
 
-  // Collect all shortest/valid blood paths (up* -> down*) to prefer full-sibling over half-sibling if multiple paths exist
   interface BloodState {
     id: string;
     phase: 0 | 1;
@@ -186,7 +359,7 @@ export function computeKinship(
       path: [
         {
           personId: meId,
-          displayName: personById.get(meId)!.displayName,
+          displayName: me.displayName,
           edge: "start",
         },
       ],
@@ -246,10 +419,22 @@ export function computeKinship(
           side = "self";
         }
 
+        const canonicalKey = resolveBloodCanonicalKey(
+          personById,
+          me,
+          target,
+          nextUp,
+          nextDown,
+          side,
+          isHalfSibling,
+          nextPath
+        );
+
         return {
           meId,
           targetId,
           label: formatBloodLabel(nextUp, nextDown, side, isHalfSibling, viaParentName),
+          canonicalKey,
           lineageSide: side,
           viaParentName,
           upSteps: nextUp,
@@ -269,7 +454,7 @@ export function computeKinship(
     }
   }
 
-  // Fallback: shortest path allowing spouse edges (in-laws, step-siblings, marriage relatives)
+  // Fallback: shortest path allowing spouse edges
   interface GeneralState {
     id: string;
     up: number;
@@ -288,7 +473,7 @@ export function computeKinship(
       path: [
         {
           personId: meId,
-          displayName: personById.get(meId)!.displayName,
+          displayName: me.displayName,
           edge: "start",
         },
       ],
@@ -327,29 +512,76 @@ export function computeKinship(
               : "";
 
         let label = "Related by marriage";
+        let canonicalKey: CanonicalKinshipKey = "related_by_marriage";
+
         if (nextSpouse === 1 && nextUp === 0 && nextDown === 0) {
           label = "Spouse / Partner";
+          canonicalKey =
+            target.gender === "male"
+              ? "husband"
+              : target.gender === "female"
+                ? "wife"
+                : "spouse";
         } else if (nextSpouse === 1 && nextUp === 1 && nextDown === 0) {
           label = "Parent-in-law";
+          canonicalKey =
+            target.gender === "male"
+              ? "father_in_law"
+              : target.gender === "female"
+                ? "mother_in_law"
+                : "parent_in_law";
         } else if (nextSpouse === 1 && nextUp === 0 && nextDown === 1) {
           label = "Child-in-law";
+          canonicalKey =
+            target.gender === "male"
+              ? "son_in_law"
+              : target.gender === "female"
+                ? "daughter_in_law"
+                : "child_in_law";
         } else if (nextSpouse === 1 && nextUp === 1 && nextDown === 1) {
-          // Check if Step-Sibling (me -> up -> parent -> spouse -> step-parent -> down -> target)
           const pattern = nextPath.slice(1).map((s) => s.edge).join(",");
-          label =
-            pattern === "up,spouse,down"
-              ? `Step-Sibling${sideTag}`
-              : "Sibling-in-law";
+          if (pattern === "up,spouse,down") {
+            label = `Step-Sibling${sideTag}`;
+            canonicalKey = "step_sibling";
+          } else {
+            label = "Sibling-in-law";
+            canonicalKey =
+              target.gender === "male"
+                ? "brother_in_law"
+                : target.gender === "female"
+                  ? "sister_in_law"
+                  : "sibling_in_law";
+          }
         } else if (nextSpouse === 1 && nextUp === 2 && nextDown === 1) {
           label = `Aunt / Uncle${sideTag || " (by marriage)"}`;
+          const bloodAuntUncle = pathBloodAuntUncleGender(nextPath, personById);
+          if (side === "paternal") {
+            canonicalKey =
+              bloodAuntUncle === "male"
+                ? "paternal_aunt_spouse"
+                : bloodAuntUncle === "female"
+                  ? "paternal_aunt_husband"
+                  : "aunt_uncle_marriage";
+          } else if (side === "maternal") {
+            canonicalKey =
+              bloodAuntUncle === "male"
+                ? "maternal_uncle_spouse"
+                : bloodAuntUncle === "female"
+                  ? "maternal_aunt_husband"
+                  : "aunt_uncle_marriage";
+          } else {
+            canonicalKey = "aunt_uncle_marriage";
+          }
         } else if (nextSpouse === 1 && nextUp === 1 && nextDown === 2) {
           label = "Niece / Nephew (by marriage)";
+          canonicalKey = "niece_nephew_marriage";
         }
 
         return {
           meId,
           targetId,
           label,
+          canonicalKey,
           lineageSide: nextUp > 0 ? side : "unknown",
           viaParentName,
           upSteps: nextUp,
@@ -370,6 +602,16 @@ export function computeKinship(
   }
 
   return null;
+}
+
+function pathBloodAuntUncleGender(
+  path: KinshipStep[],
+  personById: Map<string, PersonNode>
+): GenderOption {
+  // Expected: [me, parent(up), gp(up), bloodAuntUncle(down), spouseOfAuntUncle(spouse)]
+  const bloodStep = path.length >= 2 ? path[path.length - 2] : undefined;
+  if (!bloodStep) return "unspecified";
+  return personById.get(bloodStep.personId)?.gender ?? "unspecified";
 }
 
 /**
