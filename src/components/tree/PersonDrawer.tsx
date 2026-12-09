@@ -2,10 +2,21 @@
 
 import { useState } from "react";
 import Image from "next/image";
-import { ArrowRight, Link2, Sparkles, Trash2, UserCheck, Users, X } from "lucide-react";
+import {
+  ArrowRight,
+  Edit3,
+  Link2,
+  Plus,
+  Sparkles,
+  Trash2,
+  UserCheck,
+  Users,
+  X,
+} from "lucide-react";
 import { computeKinship } from "@/lib/graph/kinship";
 import type {
   AnchorRelationType,
+  GenderOption,
   GraphState,
   InviteRole,
   PersonNode,
@@ -19,6 +30,16 @@ interface PersonDrawerProps {
   onSetAsMe: (personId: string) => void;
   onSelectPerson: (personId: string) => void;
   onClose: () => void;
+  onQuickAdd?: (person: PersonNode, relation: AnchorRelationType) => void;
+  onUpdatePerson?: (payload: {
+    personId: string;
+    displayName: string;
+    birthYear: number | null;
+    birthDate: string | null;
+    gender: GenderOption;
+    bio: string | null;
+    isLiving: boolean;
+  }) => Promise<void>;
   onLinkPerson?: (
     subjectId: string,
     anchorId: string,
@@ -35,6 +56,8 @@ export function PersonDrawer({
   onSetAsMe,
   onSelectPerson,
   onClose,
+  onQuickAdd,
+  onUpdatePerson,
   onLinkPerson,
   onDeletePerson,
 }: PersonDrawerProps) {
@@ -43,9 +66,26 @@ export function PersonDrawer({
     useState<AnchorRelationType>("child_of_anchor");
   const [linking, setLinking] = useState(false);
   const [linkError, setLinkError] = useState<string | null>(null);
+
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  const [editing, setEditing] = useState(false);
+  const [editName, setEditName] = useState(
+    person?.isPlaceholder ? "" : person?.displayName ?? ""
+  );
+  const [editBirthDate, setEditBirthDate] = useState(person?.birthDate ?? "");
+  const [editBirthYear, setEditBirthYear] = useState(
+    person?.birthYear ? String(person.birthYear) : ""
+  );
+  const [editGender, setEditGender] = useState<GenderOption>(
+    person?.gender ?? "unspecified"
+  );
+  const [editBio, setEditBio] = useState(person?.bio ?? "");
+  const [editIsLiving, setEditIsLiving] = useState(person?.isLiving ?? true);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
 
   if (!person) return null;
 
@@ -76,6 +116,9 @@ export function PersonDrawer({
     }
   }
 
+  const canEditThisNode =
+    role === "admin" || (role === "contributor" && Boolean(person.isPlaceholder));
+
   async function handleAdminBridge() {
     if (!person || !linkTargetId || !onLinkPerson) return;
     setLinking(true);
@@ -87,6 +130,39 @@ export function PersonDrawer({
       setLinkError(err instanceof Error ? err.message : "Could not link.");
     } finally {
       setLinking(false);
+    }
+  }
+
+  async function handleSaveEdit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!person || !onUpdatePerson) return;
+    if (!editName.trim()) {
+      setEditError("Name cannot be empty.");
+      return;
+    }
+    const yr = editBirthYear.trim()
+      ? Number(editBirthYear.trim())
+      : editBirthDate && /^\d{4}/.test(editBirthDate)
+        ? Number(editBirthDate.slice(0, 4))
+        : null;
+
+    setSavingEdit(true);
+    setEditError(null);
+    try {
+      await onUpdatePerson({
+        personId: person.id,
+        displayName: editName.trim(),
+        birthYear: yr,
+        birthDate: editBirthDate.trim() || null,
+        gender: editGender,
+        bio: editBio.trim() || null,
+        isLiving: editIsLiving,
+      });
+      setEditing(false);
+    } catch (err) {
+      setEditError(err instanceof Error ? err.message : "Save failed.");
+    } finally {
+      setSavingEdit(false);
     }
   }
 
@@ -132,7 +208,7 @@ export function PersonDrawer({
         </button>
       </div>
 
-      {/* Set as Me button */}
+      {/* Primary Action Pills */}
       <div className="mt-4 flex flex-wrap gap-2">
         <button
           type="button"
@@ -144,9 +220,144 @@ export function PersonDrawer({
           }`}
         >
           <UserCheck className="h-4 w-4" />
-          {meId === person.id ? "Viewing tree as this person" : "Set as Me"}
+          {meId === person.id ? "Viewing as Me" : "Set as Me"}
         </button>
+
+        {canEditThisNode && onUpdatePerson && (
+          <button
+            type="button"
+            onClick={() => setEditing((v) => !v)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            <Edit3 className="h-3.5 w-3.5" />
+            {person.isPlaceholder ? "Fill Name" : "Edit Info"}
+          </button>
+        )}
       </div>
+
+      {/* Inline Profile / Empty Leaf Editor */}
+      {editing && onUpdatePerson && (
+        <form
+          onSubmit={handleSaveEdit}
+          className="mt-3 space-y-2.5 rounded-2xl border border-teal-200 bg-teal-50/40 p-3.5"
+        >
+          <input
+            type="text"
+            value={editName}
+            onChange={(e) => setEditName(e.target.value)}
+            placeholder="Full name *"
+            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium outline-none focus:border-teal-600"
+          />
+          <div className="grid grid-cols-3 gap-1.5">
+            <input
+              type="date"
+              value={editBirthDate}
+              onChange={(e) => {
+                setEditBirthDate(e.target.value);
+                if (/^\d{4}/.test(e.target.value)) {
+                  setEditBirthYear(e.target.value.slice(0, 4));
+                }
+              }}
+              className="rounded-xl border border-slate-200 bg-white px-2 py-1.5 text-[11px]"
+            />
+            <input
+              type="number"
+              min={1000}
+              max={new Date().getFullYear() + 1}
+              value={editBirthYear}
+              onChange={(e) => setEditBirthYear(e.target.value)}
+              placeholder="Year"
+              className="rounded-xl border border-slate-200 bg-white px-2 py-1.5 text-xs"
+            />
+            <select
+              value={editGender}
+              onChange={(e) => setEditGender(e.target.value as GenderOption)}
+              className="rounded-xl border border-slate-200 bg-white px-1.5 py-1.5 text-xs"
+            >
+              <option value="unspecified">Unspecified</option>
+              <option value="female">Female</option>
+              <option value="male">Male</option>
+              <option value="nonbinary">Non-binary</option>
+            </select>
+          </div>
+          <input
+            type="text"
+            value={editBio}
+            onChange={(e) => setEditBio(e.target.value)}
+            placeholder="Short note / city"
+            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs"
+          />
+          <label className="flex items-center gap-2 text-xs text-slate-700">
+            <input
+              type="checkbox"
+              checked={!editIsLiving}
+              onChange={(e) => setEditIsLiving(!e.target.checked)}
+              className="h-3.5 w-3.5 rounded accent-teal-700"
+            />
+            In loving memory
+          </label>
+          {editError && <p className="text-xs text-rose-600">{editError}</p>}
+          <div className="flex gap-2">
+            <button
+              type="submit"
+              disabled={savingEdit}
+              className="flex-1 rounded-xl bg-teal-700 px-3 py-2 text-xs font-semibold text-white hover:bg-teal-800"
+            >
+              {savingEdit ? "Saving..." : "Save Changes"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setEditing(false)}
+              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-600"
+            >
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* Flow-wise Direct-on-Node Quick Add */}
+      {role !== "viewer" && onQuickAdd && (
+        <div className="mt-4 rounded-2xl border border-slate-200 bg-slate-50/80 p-3">
+          <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+            Add Relative Directly Here
+          </p>
+          <div className="mt-2 grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={() => onQuickAdd(person, "child_of_anchor")}
+              className="inline-flex items-center justify-center gap-1 rounded-xl border border-teal-200 bg-white px-2.5 py-2 text-xs font-semibold text-teal-800 hover:bg-teal-50"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Add Child
+            </button>
+            <button
+              type="button"
+              onClick={() => onQuickAdd(person, "spouse_of_anchor")}
+              className="inline-flex items-center justify-center gap-1 rounded-xl border border-teal-200 bg-white px-2.5 py-2 text-xs font-semibold text-teal-800 hover:bg-teal-50"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Spouse / Partner
+            </button>
+            <button
+              type="button"
+              onClick={() => onQuickAdd(person, "parent_of_anchor")}
+              className="inline-flex items-center justify-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Add Parent
+            </button>
+            <button
+              type="button"
+              onClick={() => onQuickAdd(person, "sibling_of_anchor")}
+              className="inline-flex items-center justify-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Add Sibling
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Kinship Path Finder Box */}
       {meId && (
@@ -162,7 +373,10 @@ export function PersonDrawer({
               </p>
               <div className="mt-2 flex flex-wrap items-center gap-1 text-xs text-teal-800">
                 {kinship.path.map((step, idx) => (
-                  <span key={`${step.personId}-${idx}`} className="inline-flex items-center gap-1">
+                  <span
+                    key={`${step.personId}-${idx}`}
+                    className="inline-flex items-center gap-1"
+                  >
                     {idx > 0 && <ArrowRight className="h-3 w-3 text-teal-500" />}
                     <button
                       type="button"

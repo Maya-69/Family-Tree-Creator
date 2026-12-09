@@ -10,6 +10,7 @@ import {
   Camera,
   CheckCircle2,
   Clock,
+  HelpCircle,
   Plus,
   Search,
   Sparkles,
@@ -21,11 +22,13 @@ import type {
   AnchorRelationType,
   GenderOption,
   PersonNode,
+  UnionNode,
 } from "@/lib/graph/types";
 
 interface RelativeDraft {
   tempId: string;
   displayName: string;
+  isUnknownName: boolean;
   relationToSelf: "parent" | "spouse" | "sibling" | "child";
   birthYear: string;
   birthDate: string;
@@ -40,6 +43,7 @@ interface JoinFormProps {
   token: string;
   treeTitle: string;
   existingPersons: PersonNode[];
+  existingUnions?: UnionNode[];
 }
 
 function parseOptionalYear(raw: string, birthDate: string): number | null {
@@ -58,12 +62,15 @@ export function JoinForm({
   token,
   treeTitle,
   existingPersons,
+  existingUnions = [],
 }: JoinFormProps) {
   const router = useRouter();
   const [personsList, setPersonsList] = useState<PersonNode[]>(existingPersons);
+  const [unionsList, setUnionsList] = useState<UnionNode[]>(existingUnions);
   const [step, setStep] = useState<1 | 2 | 3>(1);
 
   // Step 1: Primary person being added
+  const [isUnknownSelf, setIsUnknownSelf] = useState(false);
   const [displayName, setDisplayName] = useState("");
   const [birthYear, setBirthYear] = useState("");
   const [birthDate, setBirthDate] = useState("");
@@ -87,6 +94,7 @@ export function JoinForm({
   );
   const [anchorQuery, setAnchorQuery] = useState("");
   const [selectedAnchor, setSelectedAnchor] = useState<PersonNode | null>(null);
+  const [sharedParentId, setSharedParentId] = useState("");
   const [typedAnchorName, setTypedAnchorName] = useState("");
   const [typedAnchorBirthYear, setTypedAnchorBirthYear] = useState("");
 
@@ -102,6 +110,20 @@ export function JoinForm({
     () => searchPersons(personsList, anchorQuery, 8),
     [personsList, anchorQuery]
   );
+
+  const selectedAnchorParents = useMemo(() => {
+    if (!selectedAnchor) return [];
+    const map = new Map(personsList.map((p) => [p.id, p]));
+    const parentIds = new Set<string>();
+    for (const u of unionsList) {
+      if (u.childIds.includes(selectedAnchor.id)) {
+        for (const pid of u.partnerIds) parentIds.add(pid);
+      }
+    }
+    return Array.from(parentIds)
+      .map((id) => map.get(id))
+      .filter((p): p is PersonNode => Boolean(p));
+  }, [selectedAnchor, personsList, unionsList]);
 
   async function uploadPhotoFile(file: File): Promise<string> {
     const formData = new FormData();
@@ -157,6 +179,7 @@ export function JoinForm({
       {
         tempId: `rel_${Date.now()}_${prev.length}`,
         displayName: "",
+        isUnknownName: false,
         relationToSelf: "parent",
         birthYear: "",
         birthDate: "",
@@ -171,8 +194,8 @@ export function JoinForm({
 
   function validateStep1AndAdvance() {
     setStep1Error(null);
-    if (!displayName.trim()) {
-      setStep1Error("Please enter a name.");
+    if (!isUnknownSelf && !displayName.trim()) {
+      setStep1Error("Please enter a name or check 'Name unknown (empty leaf)'.");
       return;
     }
     const y = parseOptionalYear(birthYear, birthDate);
@@ -188,11 +211,11 @@ export function JoinForm({
     setStep2Error(null);
     const maxY = new Date().getFullYear() + 1;
     for (const rel of relatives) {
-      if (!rel.displayName.trim()) continue;
+      if (!rel.isUnknownName && !rel.displayName.trim()) continue;
       const y = parseOptionalYear(rel.birthYear, rel.birthDate);
       if (y !== null && (y < 1000 || y > maxY)) {
         setStep2Error(
-          `${rel.displayName}'s birth year must be between 1000 and ${maxY}.`
+          `${rel.displayName || "Relative"}'s birth year must be between 1000 and ${maxY}.`
         );
         return;
       }
@@ -229,10 +252,11 @@ export function JoinForm({
     setSubmitting(true);
     try {
       const cleanRelatives = relatives
-        .filter((r) => r.displayName.trim().length > 0)
+        .filter((r) => r.isUnknownName || r.displayName.trim().length > 0)
         .map((r) => ({
           tempId: r.tempId,
-          displayName: r.displayName.trim(),
+          displayName: r.isUnknownName ? "" : r.displayName.trim(),
+          isUnknownName: r.isUnknownName,
           relationToSelf: r.relationToSelf,
           birthYear: parseOptionalYear(r.birthYear, r.birthDate),
           birthDate: r.birthDate.trim() || null,
@@ -244,7 +268,8 @@ export function JoinForm({
 
       const payload = {
         self: {
-          displayName: displayName.trim(),
+          displayName: isUnknownSelf ? "" : displayName.trim(),
+          isUnknownName: isUnknownSelf,
           birthYear: parseOptionalYear(birthYear, birthDate),
           birthDate: birthDate.trim() || null,
           gender,
@@ -265,6 +290,12 @@ export function JoinForm({
           existingPersonId:
             anchorMode === "search" && selectedAnchor
               ? selectedAnchor.id
+              : null,
+          sharedParentId:
+            anchorMode === "search" &&
+            anchorRelation === "sibling_of_anchor" &&
+            sharedParentId
+              ? sharedParentId
               : null,
           anchorName:
             anchorMode === "typed" ? typedAnchorName.trim() || null : null,
@@ -289,6 +320,7 @@ export function JoinForm({
         .then((bundle) => {
           if (bundle?.graph?.persons) {
             setPersonsList(bundle.graph.persons);
+            setUnionsList(bundle.graph.unions ?? []);
           }
         })
         .catch(() => {});
@@ -323,6 +355,7 @@ export function JoinForm({
             onClick={() => {
               setResult(null);
               setStep(1);
+              setIsUnknownSelf(false);
               setDisplayName("");
               setBirthYear("");
               setBirthDate("");
@@ -331,6 +364,7 @@ export function JoinForm({
               setPhotoUrl(null);
               setRelatives([]);
               setSelectedAnchor(null);
+              setSharedParentId("");
               setTypedAnchorName("");
               setTypedAnchorBirthYear("");
             }}
@@ -344,12 +378,17 @@ export function JoinForm({
   }
 
   const subjectOptions = [
-    { tempId: "self", label: displayName.trim() || "Step 1 Person" },
+    {
+      tempId: "self",
+      label: isUnknownSelf
+        ? "Unknown Person (Step 1)"
+        : displayName.trim() || "Step 1 Person",
+    },
     ...relatives
-      .filter((r) => r.displayName.trim().length > 0)
+      .filter((r) => r.isUnknownName || r.displayName.trim().length > 0)
       .map((r) => ({
         tempId: r.tempId,
-        label: `${r.displayName.trim()} (${r.relationToSelf})`,
+        label: `${r.isUnknownName ? "Unknown" : r.displayName.trim()} (${r.relationToSelf})`,
       })),
   ];
 
@@ -388,58 +427,75 @@ export function JoinForm({
               Step 1: Add Yourself or a Relative
             </h2>
             <p className="text-xs text-slate-500">
-              Already on the tree? You can enter another family member here (like a grandparent or cousin) and choose how they connect in Step 3.
+              Already on the tree? You can enter another family member here (or even an empty placeholder if you don&apos;t know their name yet).
             </p>
           </div>
 
-          {/* Avatar upload */}
-          <div className="flex items-center gap-4">
-            {photoUrl ? (
-              <Image
-                src={photoUrl}
-                alt="Preview"
-                width={64}
-                height={64}
-                unoptimized
-                className="h-16 w-16 rounded-full object-cover ring-2 ring-teal-500/30"
-              />
-            ) : (
-              <div className="flex h-16 w-16 items-center justify-center rounded-full bg-slate-100 text-slate-400">
-                <Camera className="h-6 w-6" />
-              </div>
-            )}
-            <div>
-              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100">
-                <Camera className="h-4 w-4" />
-                {uploadingPhoto ? "Stripping GPS & uploading..." : "Upload Photo"}
-                <input
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp"
-                  className="hidden"
-                  onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    if (file) handleSelfPhotoUpload(file);
-                  }}
-                />
-              </label>
-              <p className="mt-1 text-[11px] text-slate-500">
-                JPG/PNG/WebP up to 4 MB. GPS metadata is removed automatically.
-              </p>
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-slate-700">
-              Full Name *
-            </label>
+          <label className="flex cursor-pointer items-center gap-2.5 rounded-2xl border border-amber-200 bg-amber-50/70 p-3 text-xs text-amber-950">
             <input
-              type="text"
-              value={displayName}
-              onChange={(e) => setDisplayName(e.target.value)}
-              placeholder="e.g. Sara Mansoor or Grandpa Cat"
-              className="mt-1 w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm outline-none focus:border-teal-600"
+              type="checkbox"
+              checked={isUnknownSelf}
+              onChange={(e) => setIsUnknownSelf(e.target.checked)}
+              className="h-4 w-4 rounded accent-amber-700"
             />
-          </div>
+            <span className="flex items-center gap-1 font-semibold">
+              <HelpCircle className="h-3.5 w-3.5 text-amber-700" />
+              Name unknown (add as empty placeholder leaf)
+            </span>
+          </label>
+
+          {/* Avatar upload */}
+          {!isUnknownSelf && (
+            <div className="flex items-center gap-4">
+              {photoUrl ? (
+                <Image
+                  src={photoUrl}
+                  alt="Preview"
+                  width={64}
+                  height={64}
+                  unoptimized
+                  className="h-16 w-16 rounded-full object-cover ring-2 ring-teal-500/30"
+                />
+              ) : (
+                <div className="flex h-16 w-16 items-center justify-center rounded-full bg-slate-100 text-slate-400">
+                  <Camera className="h-6 w-6" />
+                </div>
+              )}
+              <div>
+                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100">
+                  <Camera className="h-4 w-4" />
+                  {uploadingPhoto ? "Stripping GPS & uploading..." : "Upload Photo"}
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file) handleSelfPhotoUpload(file);
+                    }}
+                  />
+                </label>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  JPG/PNG/WebP up to 4 MB. GPS metadata is removed automatically.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {!isUnknownSelf && (
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">
+                Full Name *
+              </label>
+              <input
+                type="text"
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                placeholder="e.g. Sara Mansoor or Grandpa Cat"
+                className="mt-1 w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm outline-none focus:border-teal-600"
+              />
+            </div>
+          )}
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div>
@@ -470,7 +526,7 @@ export function JoinForm({
                 value={birthYear}
                 onChange={(e) => setBirthYear(e.target.value)}
                 placeholder="e.g. 1998"
-                className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-teal-600"
+                className="mt-1 w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm outline-none focus:border-teal-600"
               />
             </div>
             <div>
@@ -541,7 +597,7 @@ export function JoinForm({
                 Step 2: Immediate Family
               </h2>
               <p className="text-xs text-slate-500">
-                Optional: add {displayName.trim() || "this person"}&apos;s parents, spouse, siblings, or kids with photos &amp; birth dates.
+                Optional: add {displayName.trim() || "this person"}&apos;s parents, spouse, siblings, or kids (even as empty placeholders).
               </p>
             </div>
             <button
@@ -586,53 +642,82 @@ export function JoinForm({
                     </button>
                   </div>
 
-                  {/* Photo + Name + Relation */}
-                  <div className="flex flex-wrap items-center gap-3">
-                    {rel.photoUrl ? (
-                      <Image
-                        src={rel.photoUrl}
-                        alt={rel.displayName || "Relative"}
-                        width={48}
-                        height={48}
-                        unoptimized
-                        className="h-12 w-12 rounded-full object-cover ring-2 ring-teal-500/30"
-                      />
-                    ) : (
-                      <div className="flex h-12 w-12 items-center justify-center rounded-full bg-white text-slate-400 ring-1 ring-slate-200">
-                        <Camera className="h-5 w-5" />
-                      </div>
-                    )}
-                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100">
-                      <Camera className="h-3.5 w-3.5" />
-                      {rel.uploadingPhoto ? "Uploading..." : rel.photoUrl ? "Change Photo" : "Upload Photo"}
-                      <input
-                        type="file"
-                        accept="image/jpeg,image/png,image/webp"
-                        className="hidden"
-                        onChange={(e) => {
-                          const file = e.target.files?.[0];
-                          if (file) handleRelativePhotoUpload(rel.tempId, file);
-                        }}
-                      />
-                    </label>
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  <label className="flex cursor-pointer items-center gap-2 text-[11px] font-semibold text-amber-900">
                     <input
-                      type="text"
-                      value={rel.displayName}
+                      type="checkbox"
+                      checked={rel.isUnknownName}
                       onChange={(e) =>
                         setRelatives((prev) =>
                           prev.map((x) =>
                             x.tempId === rel.tempId
-                              ? { ...x, displayName: e.target.value }
+                              ? { ...x, isUnknownName: e.target.checked }
                               : x
                           )
                         )
                       }
-                      placeholder="Full name *"
-                      className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-teal-600 sm:col-span-2"
+                      className="h-3.5 w-3.5 rounded accent-amber-700"
                     />
+                    Name unknown (add as empty placeholder leaf)
+                  </label>
+
+                  {!rel.isUnknownName && (
+                    <div className="flex flex-wrap items-center gap-3">
+                      {rel.photoUrl ? (
+                        <Image
+                          src={rel.photoUrl}
+                          alt={rel.displayName || "Relative"}
+                          width={48}
+                          height={48}
+                          unoptimized
+                          className="h-12 w-12 rounded-full object-cover ring-2 ring-teal-500/30"
+                        />
+                      ) : (
+                        <div className="flex h-12 w-12 items-center justify-center rounded-full bg-white text-slate-400 ring-1 ring-slate-200">
+                          <Camera className="h-5 w-5" />
+                        </div>
+                      )}
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100">
+                        <Camera className="h-3.5 w-3.5" />
+                        {rel.uploadingPhoto
+                          ? "Uploading..."
+                          : rel.photoUrl
+                            ? "Change Photo"
+                            : "Upload Photo"}
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          className="hidden"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            if (file) handleRelativePhotoUpload(rel.tempId, file);
+                          }}
+                        />
+                      </label>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    {!rel.isUnknownName ? (
+                      <input
+                        type="text"
+                        value={rel.displayName}
+                        onChange={(e) =>
+                          setRelatives((prev) =>
+                            prev.map((x) =>
+                              x.tempId === rel.tempId
+                                ? { ...x, displayName: e.target.value }
+                                : x
+                            )
+                          )
+                        }
+                        placeholder="Full name *"
+                        className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-teal-600 sm:col-span-2"
+                      />
+                    ) : (
+                      <div className="rounded-xl border border-dashed border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800 sm:col-span-2">
+                        Empty placeholder leaf
+                      </div>
+                    )}
                     <select
                       value={rel.relationToSelf}
                       onChange={(e) =>
@@ -816,7 +901,6 @@ export function JoinForm({
             </p>
           </div>
 
-          {/* 3 clear connection modes */}
           <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-100 p-1 text-[11px] font-semibold sm:text-xs">
             <button
               type="button"
@@ -910,7 +994,10 @@ export function JoinForm({
                     <button
                       key={person.id}
                       type="button"
-                      onClick={() => setSelectedAnchor(person)}
+                      onClick={() => {
+                        setSelectedAnchor(person);
+                        setSharedParentId("");
+                      }}
                       className={`flex w-full items-center justify-between rounded-xl border px-3 py-2 text-left text-xs transition ${
                         selected
                           ? "border-teal-600 bg-teal-50 text-teal-950"
@@ -925,6 +1012,36 @@ export function JoinForm({
                   );
                 })}
               </div>
+
+              {anchorRelation === "sibling_of_anchor" &&
+                selectedAnchor &&
+                selectedAnchorParents.length >= 2 && (
+                  <div className="mt-3 rounded-2xl border border-slate-200 bg-slate-50 p-3">
+                    <label className="block text-xs font-semibold text-slate-800">
+                      Which parents do they share?
+                    </label>
+                    <select
+                      value={sharedParentId}
+                      onChange={(e) => setSharedParentId(e.target.value)}
+                      className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-800"
+                    >
+                      <option value="">
+                        Same parents ({selectedAnchorParents.map((p) => p.displayName).join(" & ")}) — Full Sibling
+                      </option>
+                      {selectedAnchorParents.map((parent) => (
+                        <option key={parent.id} value={parent.id}>
+                          Only {parent.displayName}&apos;s side (
+                          {parent.gender === "female"
+                            ? "Mom's side"
+                            : parent.gender === "male"
+                              ? "Dad's side"
+                              : "Half-sibling"}
+                          )
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
             </div>
           )}
 

@@ -24,17 +24,22 @@ import {
   X,
 } from "lucide-react";
 import type { TreeBundle } from "@/lib/db/repository";
-import { computeKinship } from "@/lib/graph/kinship";
+import { computeKinship, computeLineageBuckets } from "@/lib/graph/kinship";
 import {
   buildTreeLayout,
   type PersonFlowData,
   type UnionFlowData,
 } from "@/lib/graph/layout";
 import { searchPersons } from "@/lib/graph/matcher";
-import type { AnchorRelationType, PersonNode as PersonModel } from "@/lib/graph/types";
+import type {
+  AnchorRelationType,
+  GenderOption,
+  PersonNode as PersonModel,
+} from "@/lib/graph/types";
 import { FloatingTray } from "./FloatingTray";
 import { PersonDrawer } from "./PersonDrawer";
 import { PersonNode } from "./PersonNode";
+import { QuickAddModal } from "./QuickAddModal";
 import { ReviewQueueModal } from "./ReviewQueueModal";
 import { ShareModal } from "./ShareModal";
 import { UnionNode } from "./UnionNode";
@@ -57,6 +62,13 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
   );
   const [selectedPersonId, setSelectedPersonId] = useState<string | null>(null);
   const [meId, setMeId] = useState<string | null>(null);
+  const [lineageFilter, setLineageFilter] = useState<"all" | "maternal" | "paternal">(
+    "all"
+  );
+  const [quickAddTarget, setQuickAddTarget] = useState<{
+    person: PersonModel;
+    relation: AnchorRelationType;
+  } | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const [trayOpen, setTrayOpen] = useState(false);
@@ -97,7 +109,18 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
     return map;
   }, [bundle.graph, meId]);
 
-  const layoutKey = `${bundle.graph.persons.length}:${bundle.graph.unions.length}:${activeCluster?.componentId ?? ""}:${meId ?? ""}:${selectedPersonId ?? ""}`;
+  const dimmedIds = useMemo(() => {
+    if (!meId || lineageFilter === "all") return undefined;
+    const { maternalIds, paternalIds } = computeLineageBuckets(bundle.graph, meId);
+    const keepSet = lineageFilter === "maternal" ? maternalIds : paternalIds;
+    const dimmed = new Set<string>();
+    for (const p of bundle.graph.persons) {
+      if (!keepSet.has(p.id)) dimmed.add(p.id);
+    }
+    return dimmed;
+  }, [bundle.graph, meId, lineageFilter]);
+
+  const layoutKey = `${bundle.graph.persons.length}:${bundle.graph.unions.length}:${bundle.graph.persons.map((p) => p.displayName).join(",")}:${activeCluster?.componentId ?? ""}:${meId ?? ""}:${lineageFilter}:${selectedPersonId ?? ""}`;
   const layoutLoading = layoutState?.key !== layoutKey;
   const nodes = layoutState?.nodes ?? [];
   const edges = layoutState?.edges ?? [];
@@ -112,6 +135,7 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
       personIdsFilter: filterSet,
       meId,
       highlightedId: selectedPersonId,
+      dimmedIds,
       kinshipLabels,
     })
       .then((res) => {
@@ -143,6 +167,7 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
     activeCluster,
     meId,
     selectedPersonId,
+    dimmedIds,
     kinshipLabels,
     layoutKey,
     fitView,
@@ -337,22 +362,45 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
         </div>
       </header>
 
-      {/* Active Kinship Bar */}
+      {/* Active Kinship Bar + Mom's Side / Dad's Side Filter */}
       {mePerson && (
-        <div className="z-10 flex items-center justify-between bg-teal-900 px-4 py-1.5 text-xs text-white">
+        <div className="z-10 flex flex-wrap items-center justify-between gap-2 bg-teal-900 px-4 py-1.5 text-xs text-white">
           <span className="flex items-center gap-1.5 truncate">
-            <Sparkles className="h-3.5 w-3.5 text-teal-300" />
-            Viewing relationships as{" "}
-            <strong className="font-bold">{mePerson.displayName}</strong> — tap
-            any relative to see the exact path!
+            <Sparkles className="h-3.5 w-3.5 shrink-0 text-teal-300" />
+            <span className="truncate">
+              Viewing as <strong className="font-bold">{mePerson.displayName}</strong>
+            </span>
           </span>
-          <button
-            type="button"
-            onClick={() => setMeId(null)}
-            className="shrink-0 rounded-lg bg-white/15 px-2 py-0.5 font-semibold hover:bg-white/25"
-          >
-            Clear
-          </button>
+          <div className="flex items-center gap-1.5">
+            {(["all", "maternal", "paternal"] as const).map((side) => (
+              <button
+                key={side}
+                type="button"
+                onClick={() => setLineageFilter(side)}
+                className={`rounded-lg px-2 py-0.5 text-[11px] font-semibold transition ${
+                  lineageFilter === side
+                    ? "bg-white text-teal-950 shadow-2xs"
+                    : "bg-white/10 text-teal-100 hover:bg-white/20"
+                }`}
+              >
+                {side === "all"
+                  ? "All"
+                  : side === "maternal"
+                    ? "Mom's Side"
+                    : "Dad's Side"}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => {
+                setMeId(null);
+                setLineageFilter("all");
+              }}
+              className="rounded-lg bg-white/15 px-2 py-0.5 font-semibold hover:bg-white/25"
+            >
+              Clear
+            </button>
+          </div>
         </div>
       )}
 
@@ -411,9 +459,41 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
         graph={bundle.graph}
         role={bundle.role}
         meId={meId}
-        onSetAsMe={(id) => setMeId(id)}
+        onSetAsMe={(id) => {
+          setMeId(id);
+          setLineageFilter("all");
+        }}
         onSelectPerson={(id) => focusPerson(id)}
         onClose={() => setSelectedPersonId(null)}
+        onQuickAdd={
+          bundle.role !== "viewer"
+            ? (person, relation) => setQuickAddTarget({ person, relation })
+            : undefined
+        }
+        onUpdatePerson={
+          bundle.role !== "viewer"
+            ? async (payload: {
+                personId: string;
+                displayName: string;
+                birthYear: number | null;
+                birthDate: string | null;
+                gender: GenderOption;
+                bio: string | null;
+                isLiving: boolean;
+              }) => {
+                const res = await fetch(`/api/trees/${token}/person`, {
+                  method: "PATCH",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify(payload),
+                });
+                if (!res.ok) {
+                  const data = await res.json().catch(() => ({}));
+                  throw new Error(data.error ?? "Update failed");
+                }
+                await refreshBundle();
+              }
+            : undefined
+        }
         onLinkPerson={
           bundle.role === "admin"
             ? async (
@@ -443,6 +523,18 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
             : undefined
         }
       />
+
+      {quickAddTarget && (
+        <QuickAddModal
+          open={Boolean(quickAddTarget)}
+          token={token}
+          anchorPerson={quickAddTarget.person}
+          relation={quickAddTarget.relation}
+          graph={bundle.graph}
+          onSuccess={refreshBundle}
+          onClose={() => setQuickAddTarget(null)}
+        />
+      )}
 
       <ShareModal
         open={shareOpen}

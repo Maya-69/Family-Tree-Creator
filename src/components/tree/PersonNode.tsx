@@ -3,6 +3,7 @@
 import { memo } from "react";
 import Image from "next/image";
 import { Handle, Position, type NodeProps } from "@xyflow/react";
+import { HelpCircle } from "lucide-react";
 import type { PersonFlowData } from "@/lib/graph/layout";
 
 function initials(name: string): string {
@@ -15,7 +16,7 @@ export const PersonNode = memo(function PersonNode({
   data,
   selected,
 }: NodeProps) {
-  const { person, branchColor, isMe, isHighlighted, kinshipBadge } =
+  const { person, branchColor, isMe, isHighlighted, isDimmed, kinshipBadge } =
     data as PersonFlowData;
 
   return (
@@ -24,7 +25,9 @@ export const PersonNode = memo(function PersonNode({
         selected || isHighlighted
           ? "ring-4 ring-teal-500/40 shadow-md scale-[1.03]"
           : "hover:shadow-md"
-      } ${person.isPlaceholder ? "border-dashed opacity-90" : ""}`}
+      } ${person.isPlaceholder ? "border-dashed opacity-90" : ""} ${
+        isDimmed ? "opacity-30 grayscale-[40%]" : ""
+      }`}
       style={{
         borderWidth: "2.5px",
         borderColor: branchColor,
@@ -59,7 +62,7 @@ export const PersonNode = memo(function PersonNode({
 
       {!isMe && kinshipBadge && (
         <span
-          className="absolute -top-2.5 right-2 max-w-[178px] truncate rounded-full px-2 py-0.5 text-[10px] font-semibold text-white shadow"
+          className="absolute -top-2.5 right-2 max-w-[184px] truncate rounded-full px-2 py-0.5 text-[10px] font-semibold text-white shadow"
           style={{ backgroundColor: branchColor }}
           title={kinshipBadge}
         >
@@ -76,6 +79,10 @@ export const PersonNode = memo(function PersonNode({
           unoptimized
           className="h-11 w-11 shrink-0 rounded-full object-cover ring-2 ring-slate-100"
         />
+      ) : person.isPlaceholder ? (
+        <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border-2 border-dashed border-amber-400 bg-amber-50 text-amber-700">
+          <HelpCircle className="h-5 w-5" />
+        </div>
       ) : (
         <div
           className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white shadow-inner"
@@ -90,11 +97,14 @@ export const PersonNode = memo(function PersonNode({
           {person.displayName}
         </p>
         <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-slate-500">
-          {person.birthYear ? <span>b. {person.birthYear}</span> : <span>Year unknown</span>}
-          {person.isPlaceholder && (
+          {person.isPlaceholder ? (
             <span className="rounded bg-amber-100 px-1.5 py-0.2 text-[10px] font-medium text-amber-800">
-              Pending
+              Empty leaf · click to name
             </span>
+          ) : person.birthYear ? (
+            <span>b. {person.birthYear}</span>
+          ) : (
+            <span>Year unknown</span>
           )}
         </div>
       </div>
