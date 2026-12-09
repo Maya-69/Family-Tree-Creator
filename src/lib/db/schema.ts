@@ -10,10 +10,22 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 
+export const creatorAccounts = pgTable("creator_accounts", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  email: text("email").notNull().unique(),
+  displayName: text("display_name").notNull(),
+  passwordHash: text("password_hash").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
 export const trees = pgTable("trees", {
   id: uuid("id").defaultRandom().primaryKey(),
   title: text("title").notNull(),
   rootPersonId: uuid("root_person_id"),
+  ownerAccountId: uuid("owner_account_id").references(() => creatorAccounts.id, {
+    onDelete: "set null",
+  }),
+  encryptedTokens: text("encrypted_tokens"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
 

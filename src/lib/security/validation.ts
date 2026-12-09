@@ -5,7 +5,7 @@ const currentYear = new Date().getFullYear() + 1;
 const optionalBirthYearSchema = z
   .number()
   .int()
-  .min(1000, `Birth year must be at least 1000`)
+  .min(1000, "Birth year must be at least 1000")
   .max(currentYear, `Birth year cannot be after ${currentYear}`)
   .nullable()
   .optional();
@@ -33,6 +33,26 @@ export const relativeRelationToSelfSchema = z.enum([
   "child",
 ]);
 
+export const registerAccountSchema = z.object({
+  email: z.string().trim().email("Enter a valid email address").max(160),
+  password: z
+    .string()
+    .min(6, "Password must be at least 6 characters")
+    .max(128),
+  displayName: z.string().trim().min(1, "Name is required").max(80),
+  claimAdminToken: z.string().trim().max(120).optional(),
+});
+
+export const loginAccountSchema = z.object({
+  email: z.string().trim().email("Enter a valid email address").max(160),
+  password: z.string().min(1, "Password is required").max(128),
+  claimAdminToken: z.string().trim().max(120).optional(),
+});
+
+export const claimTreeSchema = z.object({
+  adminToken: z.string().trim().min(10, "Valid admin link/token is required").max(120),
+});
+
 export const createTreeSchema = z.object({
   title: z.string().trim().min(2, "Family tree name is required").max(80),
   creatorName: z.string().trim().min(1, "Your name is required").max(80),
@@ -42,37 +62,80 @@ export const createTreeSchema = z.object({
   creatorPhotoUrl: z.string().trim().max(500).nullable().optional(),
 });
 
-export const immediateRelativeInputSchema = z.object({
-  tempId: z.string().trim().min(1).max(40),
-  displayName: z.string().trim().min(1, "Relative name is required").max(80),
-  relationToSelf: relativeRelationToSelfSchema,
-  birthYear: optionalBirthYearSchema,
-  birthDate: optionalBirthDateSchema,
-  gender: genderSchema.default("unspecified"),
-  bio: z.string().trim().max(280).nullable().optional(),
-  photoUrl: z.string().trim().max(500).nullable().optional(),
-  isLiving: z.boolean().default(true),
-});
-
-export const contributorSubmissionSchema = z.object({
-  self: z.object({
-    displayName: z.string().trim().min(1, "Name is required").max(80),
+export const immediateRelativeInputSchema = z
+  .object({
+    tempId: z.string().trim().min(1).max(40),
+    displayName: z.string().trim().max(80).default(""),
+    isUnknownName: z.boolean().default(false),
+    relationToSelf: relativeRelationToSelfSchema,
     birthYear: optionalBirthYearSchema,
     birthDate: optionalBirthDateSchema,
     gender: genderSchema.default("unspecified"),
     bio: z.string().trim().max(280).nullable().optional(),
     photoUrl: z.string().trim().max(500).nullable().optional(),
     isLiving: z.boolean().default(true),
-  }),
+  })
+  .refine((d) => d.isUnknownName || d.displayName.trim().length > 0, {
+    message: "Relative name is required unless marked as unknown.",
+  });
+
+export const contributorSubmissionSchema = z.object({
+  self: z
+    .object({
+      displayName: z.string().trim().max(80).default(""),
+      isUnknownName: z.boolean().default(false),
+      birthYear: optionalBirthYearSchema,
+      birthDate: optionalBirthDateSchema,
+      gender: genderSchema.default("unspecified"),
+      bio: z.string().trim().max(280).nullable().optional(),
+      photoUrl: z.string().trim().max(500).nullable().optional(),
+      isLiving: z.boolean().default(true),
+    })
+    .refine((d) => d.isUnknownName || d.displayName.trim().length > 0, {
+      message: "Name is required unless marked as unknown.",
+    }),
   immediateRelatives: z.array(immediateRelativeInputSchema).max(20).default([]),
   anchor: z.object({
     mode: z.enum(["existing", "bridge", "unlinked"]).optional(),
     subjectTempId: z.string().trim().min(1).max(40).default("self"),
     relation: anchorRelationSchema.default("child_of_anchor"),
     existingPersonId: z.string().trim().min(1).max(80).nullable().optional(),
+    sharedParentId: z.string().trim().min(1).max(80).nullable().optional(),
+    targetUnionId: z.string().trim().min(1).max(80).nullable().optional(),
     anchorName: z.string().trim().max(80).nullable().optional(),
     anchorBirthYear: optionalBirthYearSchema,
   }),
+});
+
+export const quickAddNodeSchema = z
+  .object({
+    anchorPersonId: z.string().trim().min(1).max(80),
+    relation: anchorRelationSchema,
+    sharedParentId: z.string().trim().min(1).max(80).nullable().optional(),
+    targetUnionId: z.string().trim().min(1).max(80).nullable().optional(),
+    displayName: z.string().trim().max(80).default(""),
+    isUnknownName: z.boolean().default(false),
+    birthYear: optionalBirthYearSchema,
+    birthDate: optionalBirthDateSchema,
+    gender: genderSchema.default("unspecified"),
+    bio: z.string().trim().max(280).nullable().optional(),
+    photoUrl: z.string().trim().max(500).nullable().optional(),
+    isLiving: z.boolean().default(true),
+  })
+  .refine((d) => d.isUnknownName || d.displayName.trim().length > 0, {
+    message: "Name is required unless adding an empty placeholder.",
+  });
+
+export const updatePersonSchema = z.object({
+  personId: z.string().trim().min(1).max(80),
+  displayName: z.string().trim().min(1, "Name cannot be empty").max(80),
+  isPlaceholder: z.boolean().optional(),
+  birthYear: optionalBirthYearSchema,
+  birthDate: optionalBirthDateSchema,
+  gender: genderSchema.optional(),
+  bio: z.string().trim().max(280).nullable().optional(),
+  photoUrl: z.string().trim().max(500).nullable().optional(),
+  isLiving: z.boolean().optional(),
 });
 
 export const adminReviewActionSchema = z.discriminatedUnion("action", [
@@ -90,6 +153,7 @@ export const adminReviewActionSchema = z.discriminatedUnion("action", [
     subjectPersonId: z.string().trim().min(1),
     anchorPersonId: z.string().trim().min(1),
     relation: anchorRelationSchema,
+    sharedParentId: z.string().trim().min(1).nullable().optional(),
   }),
   z.object({
     action: z.literal("delete_person"),

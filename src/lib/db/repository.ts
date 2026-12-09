@@ -19,16 +19,27 @@ import type {
   SubmissionRecord,
   UnionNode,
 } from "@/lib/graph/types";
+import {
+  decryptTreeTokens,
+  encryptTreeTokens,
+  hashPassword,
+  verifyPassword,
+  type SessionUser,
+  type TreeTokenSet,
+} from "@/lib/security/auth";
 import { generateCapabilityToken, hashCapabilityToken } from "@/lib/security/tokens";
 import type {
   adminReviewActionSchema,
   contributorSubmissionSchema,
   createTreeSchema,
+  quickAddNodeSchema,
+  updatePersonSchema,
 } from "@/lib/security/validation";
 import type { z } from "zod";
 import { getDb, getSupabaseAdmin, isDatabaseConfigured } from "./index";
 import {
   auditLogs,
+  creatorAccounts,
   inviteLinks,
   persons,
   submissions,
@@ -41,6 +52,16 @@ import {
 export type CreateTreeInput = z.infer<typeof createTreeSchema>;
 export type ContributorSubmissionInput = z.infer<typeof contributorSubmissionSchema>;
 export type AdminReviewActionInput = z.infer<typeof adminReviewActionSchema>;
+export type QuickAddNodeInput = z.infer<typeof quickAddNodeSchema>;
+export type UpdatePersonInput = z.infer<typeof updatePersonSchema>;
+
+export interface AccountTreeSummary {
+  treeId: string;
+  title: string;
+  memberCount: number;
+  createdAt: string;
+  tokens: TreeTokenSet | null;
+}
 
 export interface TreeBundle {
   treeId: string;
@@ -78,12 +99,24 @@ export interface SubmitBranchResult {
 // ---------------------------------------------------------------------------
 
 interface LocalTreeRecord {
+  ownerAccountId?: string | null;
+  encryptedTokens?: string | null;
+  createdAt?: string;
   graph: GraphState;
   submissions: SubmissionRecord[];
   tokens: Array<{ tokenHash: string; role: InviteRole }>;
 }
 
+interface LocalAccountRecord {
+  id: string;
+  email: string;
+  displayName: string;
+  passwordHash: string;
+  createdAt: string;
+}
+
 interface LocalStoreFile {
+  accounts?: Record<string, LocalAccountRecord>;
   trees: Record<string, LocalTreeRecord>;
 }
 
@@ -319,6 +352,18 @@ function deriveBirthYear(
   return null;
 }
 
+function resolvePersonName(
+  rawName: string | undefined,
+  isUnknownName: boolean | undefined,
+  fallbackLabel = "Unknown Relative"
+): { displayName: string; isPlaceholder: boolean } {
+  const trimmed = (rawName ?? "").trim();
+  if (isUnknownName || !trimmed) {
+    return { displayName: trimmed || fallbackLabel, isPlaceholder: true };
+  }
+  return { displayName: trimmed, isPlaceholder: false };
+}
+
 function applySubmissionToGraph(
   graph: GraphState,
   input: ContributorSubmissionInput
@@ -349,16 +394,23 @@ function applySubmissionToGraph(
   tempToRealId.set("self", selfId);
   createdPersonIds.push(selfId);
 
+  const selfResolved = resolvePersonName(
+    input.self.displayName,
+    input.self.isUnknownName,
+    "Unknown Relative"
+  );
+
   working.persons.push({
     id: selfId,
     treeId: working.treeId,
-    displayName: input.self.displayName,
+    displayName: selfResolved.displayName,
     birthYear: deriveBirthYear(input.self.birthYear, input.self.birthDate),
     birthDate: input.self.birthDate ?? null,
     gender: input.self.gender,
     bio: input.self.bio ?? null,
     photoUrl: input.self.photoUrl ?? null,
     isLiving: input.self.isLiving,
+    isPlaceholder: selfResolved.isPlaceholder,
   });
 
   // Insert immediate relatives and wire them to `selfId`
@@ -367,16 +419,31 @@ function applySubmissionToGraph(
     tempToRealId.set(rel.tempId, relId);
     createdPersonIds.push(relId);
 
+    const relFallback =
+      rel.relationToSelf === "parent"
+        ? "Unknown Parent"
+        : rel.relationToSelf === "child"
+          ? "Unknown Child"
+          : rel.relationToSelf === "sibling"
+            ? "Unknown Sibling"
+            : "Unknown Spouse";
+    const relResolved = resolvePersonName(
+      rel.displayName,
+      rel.isUnknownName,
+      relFallback
+    );
+
     working.persons.push({
       id: relId,
       treeId: working.treeId,
-      displayName: rel.displayName,
+      displayName: relResolved.displayName,
       birthYear: deriveBirthYear(rel.birthYear, rel.birthDate),
       birthDate: rel.birthDate ?? null,
       gender: rel.gender,
       bio: rel.bio ?? null,
       photoUrl: rel.photoUrl ?? null,
       isLiving: rel.isLiving ?? true,
+      isPlaceholder: relResolved.isPlaceholder,
     });
 
     const anchorRelation: AnchorRelationType =
@@ -421,7 +488,11 @@ function applySubmissionToGraph(
       working,
       subjectId,
       input.anchor.existingPersonId,
-      input.anchor.relation
+      input.anchor.relation,
+      {
+        sharedParentId: input.anchor.sharedParentId,
+        targetUnionId: input.anchor.targetUnionId,
+      }
     );
     const anchorPerson = working.persons.find(
       (p) => p.id === input.anchor.existingPersonId
@@ -566,11 +637,18 @@ export async function resolveInviteToken(
 }
 
 export async function createTree(
-  input: CreateTreeInput
+  input: CreateTreeInput,
+  ownerAccountId?: string | null
 ): Promise<CreatedTreeResult> {
   const adminToken = generateCapabilityToken();
   const contributorToken = generateCapabilityToken();
   const viewerToken = generateCapabilityToken();
+  const tokenSet: TreeTokenSet = {
+    admin: adminToken,
+    contributor: contributorToken,
+    viewer: viewerToken,
+  };
+  const encryptedTokens = encryptTreeTokens(tokenSet);
 
   const db = getDb();
   if (!db) {
@@ -578,6 +656,9 @@ export async function createTree(
     const treeId = newUuid();
     const rootPersonId = newUuid();
     store.trees[treeId] = {
+      ownerAccountId: ownerAccountId ?? null,
+      encryptedTokens,
+      createdAt: new Date().toISOString(),
       graph: {
         treeId,
         title: input.title,
@@ -587,7 +668,8 @@ export async function createTree(
             id: rootPersonId,
             treeId,
             displayName: input.creatorName,
-            birthYear: input.creatorBirthYear ?? null,
+            birthYear: deriveBirthYear(input.creatorBirthYear, input.creatorBirthDate),
+            birthDate: input.creatorBirthDate ?? null,
             gender: input.creatorGender,
             bio: "Tree Creator",
             photoUrl: input.creatorPhotoUrl ?? null,
@@ -608,18 +690,18 @@ export async function createTree(
       treeId,
       title: input.title,
       cloudMode: false,
-      tokens: {
-        admin: adminToken,
-        contributor: contributorToken,
-        viewer: viewerToken,
-      },
+      tokens: tokenSet,
     };
   }
 
   const created = await db.transaction(async (tx) => {
     const [treeRow] = await tx
       .insert(trees)
-      .values({ title: input.title })
+      .values({
+        title: input.title,
+        ownerAccountId: ownerAccountId ?? null,
+        encryptedTokens,
+      })
       .returning();
 
     const [rootPerson] = await tx
@@ -673,11 +755,7 @@ export async function createTree(
     treeId: created.id,
     title: created.title,
     cloudMode: true,
-    tokens: {
-      admin: adminToken,
-      contributor: contributorToken,
-      viewer: viewerToken,
-    },
+    tokens: tokenSet,
   };
 }
 
@@ -1069,7 +1147,8 @@ export async function performAdminReview(
         record.graph,
         action.subjectPersonId,
         action.anchorPersonId,
-        action.relation
+        action.relation,
+        { sharedParentId: action.sharedParentId }
       );
       writeLocalStore(store);
       return;
@@ -1131,7 +1210,8 @@ export async function performAdminReview(
       loaded.graph,
       action.subjectPersonId,
       action.anchorPersonId,
-      action.relation
+      action.relation,
+      { sharedParentId: action.sharedParentId }
     );
     await db!.transaction(async (tx) => {
       await syncGraphInTx(tx, treeId, loaded.graph, nextGraph);
@@ -1183,4 +1263,374 @@ export async function performAdminReview(
       await supabase.storage.from(bucket).remove([`avatars/${match[1]}`]).catch(() => {});
     }
   }
+}
+
+
+// ---------------------------------------------------------------------------
+// Direct-on-Node Quick Add & Placeholder Editing
+// ---------------------------------------------------------------------------
+
+export async function quickAddNode(
+  treeId: string,
+  actorRole: InviteRole,
+  input: QuickAddNodeInput
+): Promise<{ personId: string; displayName: string }> {
+  const fallback =
+    input.relation === "child_of_anchor"
+      ? "Unknown Child"
+      : input.relation === "parent_of_anchor"
+        ? "Unknown Parent"
+        : input.relation === "sibling_of_anchor"
+          ? "Unknown Sibling"
+          : "Unknown Spouse";
+  const resolved = resolvePersonName(input.displayName, input.isUnknownName, fallback);
+  const newId = newUuid();
+
+  const buildUpdatedGraph = (current: GraphState): GraphState => {
+    if (!current.persons.some((p) => p.id === input.anchorPersonId)) {
+      throw new Error("Target node was not found in this tree.");
+    }
+    const withPerson: GraphState = {
+      ...current,
+      persons: [
+        ...current.persons,
+        {
+          id: newId,
+          treeId,
+          displayName: resolved.displayName,
+          birthYear: deriveBirthYear(input.birthYear, input.birthDate),
+          birthDate: input.birthDate ?? null,
+          gender: input.gender,
+          bio: input.bio ?? null,
+          photoUrl: input.photoUrl ?? null,
+          isLiving: input.isLiving,
+          isPlaceholder: resolved.isPlaceholder,
+        },
+      ],
+      unions: current.unions.map((u) => ({
+        ...u,
+        partnerIds: [...u.partnerIds],
+        childIds: [...u.childIds],
+      })),
+    };
+
+    return connectRelation(withPerson, newId, input.anchorPersonId, input.relation, {
+      sharedParentId: input.sharedParentId,
+      targetUnionId: input.targetUnionId,
+    });
+  };
+
+  const db = getDb();
+  if (!db) {
+    const store = readLocalStore();
+    const record = store.trees[treeId];
+    if (!record) throw new Error("Tree not found");
+    record.graph = buildUpdatedGraph(record.graph);
+    writeLocalStore(store);
+    return { personId: newId, displayName: resolved.displayName };
+  }
+
+  const loaded = await loadPostgresGraph(treeId);
+  if (!loaded) throw new Error("Tree not found");
+  const nextGraph = buildUpdatedGraph(loaded.graph);
+
+  await db.transaction(async (tx) => {
+    await syncGraphInTx(tx, treeId, loaded.graph, nextGraph);
+    await tx.insert(auditLogs).values({
+      treeId,
+      actorRole,
+      action: "quick_add_node",
+      snapshotJson: {
+        newId,
+        anchorPersonId: input.anchorPersonId,
+        relation: input.relation,
+        isPlaceholder: resolved.isPlaceholder,
+      },
+    });
+  });
+
+  return { personId: newId, displayName: resolved.displayName };
+}
+
+export async function updatePersonDetails(
+  treeId: string,
+  actorRole: InviteRole,
+  input: UpdatePersonInput
+): Promise<void> {
+  const db = getDb();
+  if (!db) {
+    const store = readLocalStore();
+    const record = store.trees[treeId];
+    if (!record) throw new Error("Tree not found");
+    const target = record.graph.persons.find((p) => p.id === input.personId);
+    if (!target) throw new Error("Person not found");
+    if (actorRole !== "admin" && !target.isPlaceholder) {
+      throw new Error("Only the tree creator can edit non-placeholder profiles.");
+    }
+    target.displayName = input.displayName.trim();
+    target.isPlaceholder = input.isPlaceholder ?? false;
+    if (input.birthDate !== undefined) target.birthDate = input.birthDate;
+    if (input.birthYear !== undefined || input.birthDate !== undefined) {
+      target.birthYear = deriveBirthYear(input.birthYear, input.birthDate ?? target.birthDate);
+    }
+    if (input.gender !== undefined) target.gender = input.gender;
+    if (input.bio !== undefined) target.bio = input.bio;
+    if (input.photoUrl !== undefined) target.photoUrl = input.photoUrl;
+    if (input.isLiving !== undefined) target.isLiving = input.isLiving;
+    writeLocalStore(store);
+    return;
+  }
+
+  const [existing] = await db
+    .select()
+    .from(persons)
+    .where(and(eq(persons.id, input.personId), eq(persons.treeId, treeId)))
+    .limit(1);
+  if (!existing) throw new Error("Person not found");
+  if (actorRole !== "admin" && !existing.isPlaceholder) {
+    throw new Error("Only the tree creator can edit non-placeholder profiles.");
+  }
+
+  const nextBirthDate =
+    input.birthDate !== undefined ? input.birthDate : existing.birthDate;
+  const nextBirthYear =
+    input.birthYear !== undefined || input.birthDate !== undefined
+      ? deriveBirthYear(input.birthYear, nextBirthDate)
+      : existing.birthYear;
+
+  await db
+    .update(persons)
+    .set({
+      displayName: input.displayName.trim(),
+      isPlaceholder: input.isPlaceholder ?? false,
+      birthDate: nextBirthDate,
+      birthYear: nextBirthYear,
+      gender: input.gender ?? existing.gender,
+      bio: input.bio !== undefined ? input.bio : existing.bio,
+      photoUrl: input.photoUrl !== undefined ? input.photoUrl : existing.photoUrl,
+      isLiving: input.isLiving ?? existing.isLiving,
+    })
+    .where(and(eq(persons.id, input.personId), eq(persons.treeId, treeId)));
+}
+
+// ---------------------------------------------------------------------------
+// Creator Accounts & Link Recovery Vault
+// ---------------------------------------------------------------------------
+
+function extractTokenFromLinkOrRaw(raw: string): string {
+  const trimmed = raw.trim();
+  const match = trimmed.match(/\/t\/([A-Za-z0-9_-]+)/);
+  return match ? match[1] : trimmed;
+}
+
+export async function claimTreeForAccount(
+  accountId: string,
+  adminTokenOrUrl: string
+): Promise<{ treeId: string; title: string }> {
+  const adminToken = extractTokenFromLinkOrRaw(adminTokenOrUrl);
+  const resolved = await resolveInviteToken(adminToken);
+  if (!resolved || resolved.role !== "admin") {
+    throw new Error("Please enter a valid Admin link or token for this tree.");
+  }
+
+  const db = getDb();
+  if (!db) {
+    const store = readLocalStore();
+    const record = store.trees[resolved.treeId];
+    if (!record) throw new Error("Tree not found");
+    record.ownerAccountId = accountId;
+    if (!record.encryptedTokens) {
+      record.encryptedTokens = encryptTreeTokens({
+        admin: adminToken,
+        contributor: adminToken,
+        viewer: adminToken,
+      });
+    }
+    writeLocalStore(store);
+    return { treeId: resolved.treeId, title: record.graph.title };
+  }
+
+  const [treeRow] = await db
+    .select()
+    .from(trees)
+    .where(eq(trees.id, resolved.treeId))
+    .limit(1);
+  if (!treeRow) throw new Error("Tree not found");
+  if (treeRow.ownerAccountId && treeRow.ownerAccountId !== accountId) {
+    throw new Error("This tree is already linked to another creator account.");
+  }
+
+  // Ensure encryptedTokens holds at least the admin token (or full token set if created after vault support)
+  let nextEncrypted = treeRow.encryptedTokens;
+  if (!nextEncrypted) {
+    const contribToken = generateCapabilityToken();
+    const viewerToken = generateCapabilityToken();
+    await db.insert(inviteLinks).values([
+      {
+        treeId: treeRow.id,
+        tokenHash: hashCapabilityToken(contribToken),
+        role: "contributor",
+      },
+      {
+        treeId: treeRow.id,
+        tokenHash: hashCapabilityToken(viewerToken),
+        role: "viewer",
+      },
+    ]);
+    nextEncrypted = encryptTreeTokens({
+      admin: adminToken,
+      contributor: contribToken,
+      viewer: viewerToken,
+    });
+  }
+
+  await db
+    .update(trees)
+    .set({ ownerAccountId: accountId, encryptedTokens: nextEncrypted })
+    .where(eq(trees.id, treeRow.id));
+
+  return { treeId: treeRow.id, title: treeRow.title };
+}
+
+export async function registerCreatorAccount(
+  emailRaw: string,
+  password: string,
+  displayName: string,
+  claimAdminToken?: string
+): Promise<SessionUser> {
+  const email = emailRaw.trim().toLowerCase();
+  const pwHash = hashPassword(password);
+  const db = getDb();
+
+  let user: SessionUser;
+  if (!db) {
+    const store = readLocalStore();
+    store.accounts = store.accounts ?? {};
+    const dup = Object.values(store.accounts).find((a) => a.email === email);
+    if (dup) throw new Error("An account with this email already exists.");
+    const id = newUuid();
+    store.accounts[id] = {
+      id,
+      email,
+      displayName: displayName.trim(),
+      passwordHash: pwHash,
+      createdAt: new Date().toISOString(),
+    };
+    writeLocalStore(store);
+    user = { accountId: id, email, displayName: displayName.trim() };
+  } else {
+    const existing = await db
+      .select({ id: creatorAccounts.id })
+      .from(creatorAccounts)
+      .where(eq(creatorAccounts.email, email))
+      .limit(1);
+    if (existing.length > 0) {
+      throw new Error("An account with this email already exists.");
+    }
+    const [row] = await db
+      .insert(creatorAccounts)
+      .values({
+        email,
+        displayName: displayName.trim(),
+        passwordHash: pwHash,
+      })
+      .returning();
+    user = {
+      accountId: row.id,
+      email: row.email,
+      displayName: row.displayName,
+    };
+  }
+
+  if (claimAdminToken?.trim()) {
+    await claimTreeForAccount(user.accountId, claimAdminToken).catch(() => {});
+  }
+  return user;
+}
+
+export async function loginCreatorAccount(
+  emailRaw: string,
+  password: string,
+  claimAdminToken?: string
+): Promise<SessionUser> {
+  const email = emailRaw.trim().toLowerCase();
+  const db = getDb();
+
+  let user: SessionUser | null = null;
+  if (!db) {
+    const store = readLocalStore();
+    const acc = Object.values(store.accounts ?? {}).find((a) => a.email === email);
+    if (!acc || !verifyPassword(password, acc.passwordHash)) {
+      throw new Error("Invalid email or password.");
+    }
+    user = {
+      accountId: acc.id,
+      email: acc.email,
+      displayName: acc.displayName,
+    };
+  } else {
+    const [acc] = await db
+      .select()
+      .from(creatorAccounts)
+      .where(eq(creatorAccounts.email, email))
+      .limit(1);
+    if (!acc || !verifyPassword(password, acc.passwordHash)) {
+      throw new Error("Invalid email or password.");
+    }
+    user = {
+      accountId: acc.id,
+      email: acc.email,
+      displayName: acc.displayName,
+    };
+  }
+
+  if (claimAdminToken?.trim()) {
+    await claimTreeForAccount(user.accountId, claimAdminToken).catch(() => {});
+  }
+  return user;
+}
+
+export async function listAccountTrees(
+  accountId: string
+): Promise<AccountTreeSummary[]> {
+  const db = getDb();
+  if (!db) {
+    const store = readLocalStore();
+    return Object.values(store.trees)
+      .filter((t) => t.ownerAccountId === accountId)
+      .map((t) => ({
+        treeId: t.graph.treeId,
+        title: t.graph.title,
+        memberCount: t.graph.persons.length,
+        createdAt: t.createdAt ?? new Date().toISOString(),
+        tokens: decryptTreeTokens(t.encryptedTokens),
+      }));
+  }
+
+  const ownedTrees = await db
+    .select()
+    .from(trees)
+    .where(eq(trees.ownerAccountId, accountId))
+    .orderBy(desc(trees.createdAt));
+
+  if (ownedTrees.length === 0) return [];
+
+  const treeIds = ownedTrees.map((t) => t.id);
+  const personCounts = await db
+    .select({ treeId: persons.treeId })
+    .from(persons)
+    .where(inArray(persons.treeId, treeIds));
+
+  const countMap = new Map<string, number>();
+  for (const row of personCounts) {
+    countMap.set(row.treeId, (countMap.get(row.treeId) ?? 0) + 1);
+  }
+
+  return ownedTrees.map((t) => ({
+    treeId: t.id,
+    title: t.title,
+    memberCount: countMap.get(t.id) ?? 0,
+    createdAt: t.createdAt.toISOString(),
+    tokens: decryptTreeTokens(t.encryptedTokens),
+  }));
 }
