@@ -1,6 +1,7 @@
 import Link from "next/link";
 import {
   GitBranch,
+  KeyRound,
   Layers,
   MessageCircle,
   Search,
@@ -10,9 +11,13 @@ import {
 import { CreateTreeCard } from "@/components/home/CreateTreeCard";
 import { isDatabaseConfigured } from "@/lib/db";
 import { DEMO_TOKENS } from "@/lib/db/repository";
+import { getCurrentSessionUser } from "@/lib/security/auth";
 
-export default function HomePage() {
+export const dynamic = "force-dynamic";
+
+export default async function HomePage() {
   const cloudConfigured = isDatabaseConfigured();
+  const session = await getCurrentSessionUser();
 
   return (
     <div className="min-h-screen bg-[#FAF8F3] text-slate-900">
@@ -29,6 +34,13 @@ export default function HomePage() {
           </div>
 
           <div className="flex items-center gap-2">
+            <Link
+              href="/dashboard"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+            >
+              <KeyRound className="h-3.5 w-3.5 text-teal-700" />
+              {session ? `${session.displayName}'s Trees` : "Creator Sign In / My Trees"}
+            </Link>
             {!cloudConfigured && (
               <Link
                 href={`/t/${DEMO_TOKENS.admin}`}
