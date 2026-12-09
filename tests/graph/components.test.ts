@@ -114,4 +114,30 @@ describe("computeComponents and stitching", () => {
     // Deleting the last person throws cleanly
     expect(() => deletePerson(afterDeleteMom, "gm")).toThrow(/last remaining/i);
   });
+
+  it("supports connecting half-siblings sharing only one parent", () => {
+    let graph: GraphState = {
+      treeId: "t1",
+      title: "Half Sibling Test",
+      rootPersonId: "mom",
+      persons: [
+        { id: "mom", treeId: "t1", displayName: "Mom", birthYear: 1970, gender: "female", bio: null, photoUrl: null, isLiving: true },
+        { id: "dad", treeId: "t1", displayName: "Dad", birthYear: 1968, gender: "male", bio: null, photoUrl: null, isLiving: true },
+        { id: "me", treeId: "t1", displayName: "Me", birthYear: 1998, gender: "female", bio: null, photoUrl: null, isLiving: true },
+        { id: "half", treeId: "t1", displayName: "Half Bro", birthYear: 1991, gender: "male", bio: null, photoUrl: null, isLiving: true },
+      ],
+      unions: [
+        { id: "u1", treeId: "t1", unionType: "marriage", startYear: 1995, partnerIds: ["mom", "dad"], childIds: ["me"] },
+      ],
+    };
+
+    graph = connectRelation(graph, "half", "me", "sibling_of_anchor", {
+      sharedParentId: "mom",
+    });
+
+    expect(graph.unions).toHaveLength(2);
+    expect(graph.unions[0].childIds).toEqual(["me"]);
+    expect(graph.unions[1].partnerIds).toEqual(["mom"]);
+    expect(graph.unions[1].childIds).toEqual(["half"]);
+  });
 });

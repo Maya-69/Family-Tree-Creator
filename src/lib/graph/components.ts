@@ -152,6 +152,13 @@ function findUnionWithChild(graph: GraphState, childId: string): UnionNode | und
   return graph.unions.find((u) => u.childIds.includes(childId));
 }
 
+export interface ConnectRelationOptions {
+  /** For sibling_of_anchor: attach as half-sibling sharing only this specific parent. */
+  sharedParentId?: string | null;
+  /** For child_of_anchor: attach to a specific union, or "new_solo" for a different partner. */
+  targetUnionId?: string | null;
+}
+
 /**
  * Safely attaches `subjectId` to `anchorId` according to `relation` in a cloned GraphState,
  * enforcing the DAG acyclicity invariant for parent/child edges.
@@ -160,7 +167,8 @@ export function connectRelation(
   graph: GraphState,
   subjectId: string,
   anchorId: string,
-  relation: AnchorRelationType
+  relation: AnchorRelationType,
+  options: ConnectRelationOptions = {}
 ): GraphState {
   if (subjectId === anchorId) {
     throw new Error("A person cannot be linked to themselves.");
@@ -224,6 +232,26 @@ export function connectRelation(
     if (wouldCreateCycle(next, anchorId, subjectId)) {
       throw new Error("Invalid relationship: would create an ancestor cycle.");
     }
+    if (options.targetUnionId === "new_solo") {
+      next.unions.push({
+        id: makeUnionId(next),
+        treeId: next.treeId,
+        unionType: "unknown",
+        startYear: null,
+        partnerIds: [anchorId],
+        childIds: [subjectId],
+      });
+      return next;
+    }
+    if (options.targetUnionId) {
+      const explicitUnion = next.unions.find((u) => u.id === options.targetUnionId);
+      if (explicitUnion && explicitUnion.partnerIds.includes(anchorId)) {
+        if (!explicitUnion.childIds.includes(subjectId)) {
+          explicitUnion.childIds.push(subjectId);
+        }
+        return next;
+      }
+    }
     const existingChildUnion = findUnionWithChild(next, subjectId);
     if (existingChildUnion) {
       if (!existingChildUnion.partnerIds.includes(anchorId)) {
@@ -278,7 +306,34 @@ export function connectRelation(
     return next;
   }
 
-  // sibling_of_anchor: attach both to the same parental union (create an unknown union if none exists)
+  // sibling_of_anchor
+  if (options.sharedParentId) {
+    const sharedParentId = options.sharedParentId;
+    if (wouldCreateCycle(next, sharedParentId, subjectId)) {
+      throw new Error("Invalid half-sibling link: would create an ancestor cycle.");
+    }
+    // Find a union where sharedParentId is the ONLY partner (half-sibling union), or create one
+    const soloHalfUnion = next.unions.find(
+      (u) => u.partnerIds.length === 1 && u.partnerIds[0] === sharedParentId
+    );
+    if (soloHalfUnion) {
+      if (!soloHalfUnion.childIds.includes(subjectId)) {
+        soloHalfUnion.childIds.push(subjectId);
+      }
+      return next;
+    }
+    next.unions.push({
+      id: makeUnionId(next),
+      treeId: next.treeId,
+      unionType: "unknown",
+      startYear: null,
+      partnerIds: [sharedParentId],
+      childIds: [subjectId],
+    });
+    return next;
+  }
+
+  // Same parents: attach both to the same parental union
   const anchorParentUnion = findUnionWithChild(next, anchorId);
   if (anchorParentUnion) {
     for (const pId of anchorParentUnion.partnerIds) {

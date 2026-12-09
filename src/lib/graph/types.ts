@@ -82,6 +82,13 @@ export interface MatchCandidate {
   tier: "auto_link" | "needs_review" | "distinct";
 }
 
+export type KinshipLineageSide =
+  | "maternal"
+  | "paternal"
+  | "both"
+  | "self"
+  | "unknown";
+
 export interface KinshipStep {
   personId: string;
   displayName: string;
@@ -92,6 +99,8 @@ export interface KinshipResult {
   meId: string;
   targetId: string;
   label: string;
+  lineageSide: KinshipLineageSide;
+  viaParentName?: string | null;
   upSteps: number;
   downSteps: number;
   spouseHops: number;

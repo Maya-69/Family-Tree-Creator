@@ -25,6 +25,7 @@ export interface PersonFlowData extends Record<string, unknown> {
   generation: number;
   isMe: boolean;
   isHighlighted: boolean;
+  isDimmed?: boolean;
   kinshipBadge?: string | null;
 }
 
@@ -164,6 +165,7 @@ export interface LayoutOptions {
   personIdsFilter?: Set<string>;
   meId?: string | null;
   highlightedId?: string | null;
+  dimmedIds?: Set<string>;
   kinshipLabels?: Map<string, string>;
 }
 
@@ -236,18 +238,38 @@ export async function buildTreeLayout(
       }
     }
 
-    // Order couple members cleanly: blood-descendant (hasParents) first or deterministic by birthYear/name
-    component.sort((a, b) => {
-      const aBlood = hasParents.has(a) ? 0 : 1;
-      const bBlood = hasParents.has(b) ? 0 : 1;
-      if (aBlood !== bBlood) return aBlood - bBlood;
-      const ya = personById.get(a)?.birthYear ?? 9999;
-      const yb = personById.get(b)?.birthYear ?? 9999;
-      if (ya !== yb) return ya - yb;
-      return (personById.get(a)?.displayName ?? "").localeCompare(
-        personById.get(b)?.displayName ?? ""
+    // Order couple/remarriage members cleanly: if a hub person has >=2 partners, place hub in the center
+    if (component.length >= 3) {
+      const hub = component.reduce((best, id) =>
+        (partnerAdj.get(id)?.size ?? 0) > (partnerAdj.get(best)?.size ?? 0)
+          ? id
+          : best
       );
-    });
+      const others = component.filter((id) => id !== hub).sort((a, b) => {
+        const ya = personById.get(a)?.birthYear ?? 9999;
+        const yb = personById.get(b)?.birthYear ?? 9999;
+        return ya !== yb
+          ? ya - yb
+          : (personById.get(a)?.displayName ?? "").localeCompare(
+              personById.get(b)?.displayName ?? ""
+            );
+      });
+      const leftHalf = others.slice(0, Math.ceil(others.length / 2));
+      const rightHalf = others.slice(Math.ceil(others.length / 2));
+      component.splice(0, component.length, ...leftHalf, hub, ...rightHalf);
+    } else {
+      component.sort((a, b) => {
+        const aBlood = hasParents.has(a) ? 0 : 1;
+        const bBlood = hasParents.has(b) ? 0 : 1;
+        if (aBlood !== bBlood) return aBlood - bBlood;
+        const ya = personById.get(a)?.birthYear ?? 9999;
+        const yb = personById.get(b)?.birthYear ?? 9999;
+        if (ya !== yb) return ya - yb;
+        return (personById.get(a)?.displayName ?? "").localeCompare(
+          personById.get(b)?.displayName ?? ""
+        );
+      });
+    }
 
     const blockId = `blk_${component[0]}`;
     const gen = generations.get(component[0]) ?? 0;
@@ -423,6 +445,7 @@ export async function buildTreeLayout(
           generation: blk.gen,
           isMe: options.meId === person.id,
           isHighlighted: options.highlightedId === person.id,
+          isDimmed: options.dimmedIds ? options.dimmedIds.has(person.id) : false,
           kinshipBadge: options.kinshipLabels?.get(person.id) ?? null,
         },
       });

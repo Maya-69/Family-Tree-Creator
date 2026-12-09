@@ -1,4 +1,10 @@
-import type { GraphState, KinshipResult, KinshipStep } from "./types";
+import type {
+  GraphState,
+  KinshipLineageSide,
+  KinshipResult,
+  KinshipStep,
+  PersonNode,
+} from "./types";
 
 interface AdjEdge {
   to: string;
@@ -38,6 +44,36 @@ function buildKinshipAdjacency(graph: GraphState): Map<string, AdjEdge[]> {
   return adj;
 }
 
+function getBiologicalParentIds(graph: GraphState, personId: string): string[] {
+  const set = new Set<string>();
+  for (const u of graph.unions) {
+    if (u.childIds.includes(personId)) {
+      for (const p of u.partnerIds) set.add(p);
+    }
+  }
+  return Array.from(set);
+}
+
+function getParentalUnionIds(graph: GraphState, personId: string): string[] {
+  return graph.unions.filter((u) => u.childIds.includes(personId)).map((u) => u.id);
+}
+
+function resolveLineageSide(
+  personById: Map<string, PersonNode>,
+  firstUpParentId: string | undefined
+): { side: KinshipLineageSide; viaParentName: string | null } {
+  if (!firstUpParentId) return { side: "unknown", viaParentName: null };
+  const parent = personById.get(firstUpParentId);
+  if (!parent) return { side: "unknown", viaParentName: null };
+  if (parent.gender === "female") {
+    return { side: "maternal", viaParentName: parent.displayName };
+  }
+  if (parent.gender === "male") {
+    return { side: "paternal", viaParentName: parent.displayName };
+  }
+  return { side: "unknown", viaParentName: parent.displayName };
+}
+
 function ordinal(n: number): string {
   if (n === 1) return "1st";
   if (n === 2) return "2nd";
@@ -52,32 +88,54 @@ function formatRemoved(removed: number): string {
   return ` ${removed}x removed`;
 }
 
-function formatBloodLabel(up: number, down: number): string {
+function formatBloodLabel(
+  up: number,
+  down: number,
+  side: KinshipLineageSide,
+  isHalfSibling: boolean,
+  viaParentName: string | null
+): string {
   if (up === 0 && down === 0) return "Self";
   if (up === 1 && down === 0) return "Parent";
-  if (up === 2 && down === 0) return "Grandparent";
-  if (up >= 3 && down === 0) {
-    return `${"Great-".repeat(up - 2)}Grandparent`;
-  }
   if (up === 0 && down === 1) return "Child";
   if (up === 0 && down === 2) return "Grandchild";
   if (up === 0 && down >= 3) {
     return `${"Great-".repeat(down - 2)}Grandchild`;
   }
-  if (up === 1 && down === 1) return "Sibling";
-  if (up === 2 && down === 1) return "Aunt / Uncle";
-  if (up >= 3 && down === 1) return `${"Great-".repeat(up - 2)}Aunt / Uncle`;
+
+  const sidePrefix =
+    side === "maternal" ? "Maternal " : side === "paternal" ? "Paternal " : "";
+
+  if (up === 1 && down === 1) {
+    if (!isHalfSibling) return "Sibling";
+    if (side === "maternal") return "Half-Sibling (Mom's side)";
+    if (side === "paternal") return "Half-Sibling (Dad's side)";
+    return viaParentName
+      ? `Half-Sibling (via ${viaParentName})`
+      : "Half-Sibling";
+  }
+
+  if (up === 2 && down === 0) return `${sidePrefix}Grandparent`;
+  if (up >= 3 && down === 0) {
+    return `${sidePrefix}${"Great-".repeat(up - 2)}Grandparent`;
+  }
+  if (up === 2 && down === 1) return `${sidePrefix}Aunt / Uncle`;
+  if (up >= 3 && down === 1) {
+    return `${sidePrefix}${"Great-".repeat(up - 2)}Aunt / Uncle`;
+  }
   if (up === 1 && down === 2) return "Niece / Nephew";
   if (up === 1 && down >= 3) return `${"Great-".repeat(down - 2)}Niece / Nephew`;
 
   const degree = Math.min(up, down) - 1;
   const removed = Math.abs(up - down);
-  return `${ordinal(degree)} Cousin${formatRemoved(removed)}`;
+  return `${sidePrefix}${ordinal(degree)} Cousin${formatRemoved(removed)}`;
 }
 
 /**
- * Finds the shortest blood kinship path (only `up*` then `down*`), and if none exists,
- * falls back to shortest path allowing `spouse` transitions (e.g. in-laws / aunt by marriage).
+ * Finds the shortest blood kinship path (only `up*` then `down*`), distinguishing:
+ * - Full Siblings vs Half-Siblings (shared 1 parent or distinct unions) vs Step-Siblings
+ * - Maternal (Mom's side) vs Paternal (Dad's side) lineages
+ * Falls back to marriage/in-law paths if no blood path exists.
  */
 export function computeKinship(
   graph: GraphState,
@@ -92,6 +150,8 @@ export function computeKinship(
       meId,
       targetId,
       label: "Self",
+      lineageSide: "self",
+      viaParentName: null,
       upSteps: 0,
       downSteps: 0,
       spouseHops: 0,
@@ -107,7 +167,7 @@ export function computeKinship(
 
   const adj = buildKinshipAdjacency(graph);
 
-  // 1. Try pure blood-path BFS where phase 0 = going up, phase 1 = going down (never down -> up)
+  // Collect all shortest/valid blood paths (up* -> down*) to prefer full-sibling over half-sibling if multiple paths exist
   interface BloodState {
     id: string;
     phase: 0 | 1;
@@ -156,10 +216,42 @@ export function computeKinship(
       ];
 
       if (edge.to === targetId) {
+        const firstUpStep = nextPath.find((s) => s.edge === "up");
+        let { side, viaParentName } = resolveLineageSide(
+          personById,
+          firstUpStep?.personId
+        );
+
+        let isHalfSibling = false;
+        if (nextUp === 1 && nextDown === 1) {
+          const meParents = getBiologicalParentIds(graph, meId);
+          const targetParents = getBiologicalParentIds(graph, targetId);
+          const shared = meParents.filter((p) => targetParents.includes(p));
+          const meUnions = getParentalUnionIds(graph, meId);
+          const targetUnions = getParentalUnionIds(graph, targetId);
+          const sameUnion = meUnions.some((uid) => targetUnions.includes(uid));
+
+          if (
+            shared.length === 1 &&
+            (meParents.length >= 2 || targetParents.length >= 2 || !sameUnion)
+          ) {
+            isHalfSibling = true;
+            const resolved = resolveLineageSide(personById, shared[0]);
+            side = resolved.side;
+            viaParentName = resolved.viaParentName;
+          } else if (shared.length >= 2) {
+            side = "both";
+          }
+        } else if (nextUp === 0) {
+          side = "self";
+        }
+
         return {
           meId,
           targetId,
-          label: formatBloodLabel(nextUp, nextDown),
+          label: formatBloodLabel(nextUp, nextDown, side, isHalfSibling, viaParentName),
+          lineageSide: side,
+          viaParentName,
           upSteps: nextUp,
           downSteps: nextDown,
           spouseHops: 0,
@@ -177,7 +269,7 @@ export function computeKinship(
     }
   }
 
-  // 2. Fallback: general shortest path including spouse edges (in-laws / marriage links)
+  // Fallback: shortest path allowing spouse edges (in-laws, step-siblings, marriage relatives)
   interface GeneralState {
     id: string;
     up: number;
@@ -222,6 +314,18 @@ export function computeKinship(
       const nextSpouse = curr.spouse + (edge.type === "spouse" ? 1 : 0);
 
       if (edge.to === targetId) {
+        const firstUpStep = nextPath.find((s) => s.edge === "up");
+        const { side, viaParentName } = resolveLineageSide(
+          personById,
+          firstUpStep?.personId
+        );
+        const sideTag =
+          side === "maternal"
+            ? " (Mom's side)"
+            : side === "paternal"
+              ? " (Dad's side)"
+              : "";
+
         let label = "Related by marriage";
         if (nextSpouse === 1 && nextUp === 0 && nextDown === 0) {
           label = "Spouse / Partner";
@@ -230,9 +334,14 @@ export function computeKinship(
         } else if (nextSpouse === 1 && nextUp === 0 && nextDown === 1) {
           label = "Child-in-law";
         } else if (nextSpouse === 1 && nextUp === 1 && nextDown === 1) {
-          label = "Sibling-in-law";
+          // Check if Step-Sibling (me -> up -> parent -> spouse -> step-parent -> down -> target)
+          const pattern = nextPath.slice(1).map((s) => s.edge).join(",");
+          label =
+            pattern === "up,spouse,down"
+              ? `Step-Sibling${sideTag}`
+              : "Sibling-in-law";
         } else if (nextSpouse === 1 && nextUp === 2 && nextDown === 1) {
-          label = "Aunt / Uncle (by marriage)";
+          label = `Aunt / Uncle${sideTag || " (by marriage)"}`;
         } else if (nextSpouse === 1 && nextUp === 1 && nextDown === 2) {
           label = "Niece / Nephew (by marriage)";
         }
@@ -241,6 +350,8 @@ export function computeKinship(
           meId,
           targetId,
           label,
+          lineageSide: nextUp > 0 ? side : "unknown",
+          viaParentName,
           upSteps: nextUp,
           downSteps: nextDown,
           spouseHops: nextSpouse,
@@ -259,4 +370,29 @@ export function computeKinship(
   }
 
   return null;
+}
+
+/**
+ * Computes which relatives belong to Me's maternal or paternal lineage for quick tree filtering.
+ */
+export function computeLineageBuckets(
+  graph: GraphState,
+  meId: string
+): { maternalIds: Set<string>; paternalIds: Set<string> } {
+  const maternalIds = new Set<string>([meId]);
+  const paternalIds = new Set<string>([meId]);
+
+  for (const person of graph.persons) {
+    if (person.id === meId) continue;
+    const res = computeKinship(graph, meId, person.id);
+    if (!res) continue;
+    if (res.lineageSide === "maternal" || res.lineageSide === "both") {
+      maternalIds.add(person.id);
+    }
+    if (res.lineageSide === "paternal" || res.lineageSide === "both") {
+      paternalIds.add(person.id);
+    }
+  }
+
+  return { maternalIds, paternalIds };
 }
