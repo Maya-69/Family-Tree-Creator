@@ -14,6 +14,7 @@ import {
   X,
 } from "lucide-react";
 import { computeKinship } from "@/lib/graph/kinship";
+import { translateKinship, type KinshipLanguage } from "@/lib/graph/kinship-i18n";
 import type {
   AnchorRelationType,
   GenderOption,
@@ -27,6 +28,8 @@ interface PersonDrawerProps {
   graph: GraphState;
   role: InviteRole;
   meId: string | null;
+  kinshipLang?: KinshipLanguage;
+  onChangeKinshipLang?: (lang: KinshipLanguage) => void;
   onSetAsMe: (personId: string) => void;
   onSelectPerson: (personId: string) => void;
   onClose: () => void;
@@ -53,6 +56,8 @@ export function PersonDrawer({
   graph,
   role,
   meId,
+  kinshipLang = "en",
+  onChangeKinshipLang,
   onSetAsMe,
   onSelectPerson,
   onClose,
@@ -362,15 +367,46 @@ export function PersonDrawer({
       {/* Kinship Path Finder Box */}
       {meId && (
         <div className="mt-4 rounded-2xl border border-teal-200 bg-teal-50/70 p-3.5">
-          <div className="flex items-center gap-1.5 text-xs font-semibold text-teal-900">
-            <Sparkles className="h-4 w-4 text-teal-700" />
-            Relationship to You
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-teal-900">
+              <Sparkles className="h-4 w-4 text-teal-700" />
+              Relationship to You
+            </div>
+            {onChangeKinshipLang && (
+              <div className="flex rounded-lg bg-white/90 p-0.5 text-[10px] font-bold ring-1 ring-teal-200">
+                {(
+                  [
+                    { id: "en", label: "EN" },
+                    { id: "hi", label: "हिं" },
+                    { id: "mr", label: "मरा" },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => onChangeKinshipLang(item.id)}
+                    className={`rounded-md px-1.5 py-0.5 transition ${
+                      kinshipLang === item.id
+                        ? "bg-teal-700 text-white"
+                        : "text-teal-800 hover:bg-teal-50"
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
           {kinship ? (
             <>
-              <p className="mt-1 text-base font-bold text-teal-950">
-                {kinship.label}
+              <p className="mt-1.5 text-base font-bold text-teal-950">
+                {translateKinship(kinship, kinshipLang)}
               </p>
+              {kinshipLang !== "en" && (
+                <p className="text-[11px] font-medium text-teal-800">
+                  {translateKinship(kinship, "en")}
+                </p>
+              )}
               <div className="mt-2 flex flex-wrap items-center gap-1 text-xs text-teal-800">
                 {kinship.path.map((step, idx) => (
                   <span

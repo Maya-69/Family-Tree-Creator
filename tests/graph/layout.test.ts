@@ -59,4 +59,54 @@ describe("buildTreeLayout", () => {
     expect(childEdge?.sourceHandle).toBe("bottom");
     expect(childEdge?.targetHandle).toBe("top");
   });
+
+  it("aligns siblings, cousins across unbalanced ancestor depths, and great-grandparents on exact levels", async () => {
+    const graph: GraphState = {
+      treeId: "t2",
+      title: "Aligned Levels",
+      rootPersonId: "me",
+      persons: [
+        { id: "ggp", treeId: "t2", displayName: "Great-Grandpa", birthYear: 1915, gender: "male", bio: null, photoUrl: null, isLiving: false },
+        { id: "gp", treeId: "t2", displayName: "Grandpa", birthYear: 1942, gender: "male", bio: null, photoUrl: null, isLiving: false },
+        { id: "great_uncle", treeId: "t2", displayName: "Great-Uncle", birthYear: 1945, gender: "male", bio: null, photoUrl: null, isLiving: false },
+        { id: "mom", treeId: "t2", displayName: "Mom", birthYear: 1970, gender: "female", bio: null, photoUrl: null, isLiving: true },
+        { id: "mom_cousin", treeId: "t2", displayName: "Mom's Cousin", birthYear: 1972, gender: "female", bio: null, photoUrl: null, isLiving: true },
+        { id: "me", treeId: "t2", displayName: "Me", birthYear: 1998, gender: "female", bio: null, photoUrl: null, isLiving: true },
+        { id: "sis1", treeId: "t2", displayName: "Sister 1", birthYear: 2000, gender: "female", bio: null, photoUrl: null, isLiving: true },
+        { id: "sis2", treeId: "t2", displayName: "Sister 2", birthYear: 2002, gender: "female", bio: null, photoUrl: null, isLiving: true },
+        { id: "cousin_kid", treeId: "t2", displayName: "Cousin's Kid", birthYear: 2001, gender: "male", bio: null, photoUrl: null, isLiving: true },
+        { id: "my_kid", treeId: "t2", displayName: "My Kid", birthYear: 2025, gender: "male", bio: null, photoUrl: null, isLiving: true },
+      ],
+      unions: [
+        // Great-Grandpa only linked directly above Grandpa, while Great-Uncle is Grandpa's sibling via empty-parent union
+        { id: "u_ggp", treeId: "t2", unionType: "marriage", startYear: 1940, partnerIds: ["ggp"], childIds: ["gp"] },
+        { id: "u_gp_sibs", treeId: "t2", unionType: "unknown", startYear: null, partnerIds: [], childIds: ["gp", "great_uncle"] },
+        { id: "u_gp", treeId: "t2", unionType: "marriage", startYear: 1968, partnerIds: ["gp"], childIds: ["mom"] },
+        { id: "u_gu", treeId: "t2", unionType: "marriage", startYear: 1970, partnerIds: ["great_uncle"], childIds: ["mom_cousin"] },
+        { id: "u_mom", treeId: "t2", unionType: "marriage", startYear: 1996, partnerIds: ["mom"], childIds: ["me", "sis1", "sis2"] },
+        { id: "u_mc", treeId: "t2", unionType: "marriage", startYear: 1999, partnerIds: ["mom_cousin"], childIds: ["cousin_kid"] },
+        { id: "u_me", treeId: "t2", unionType: "marriage", startYear: 2024, partnerIds: ["me"], childIds: ["my_kid"] },
+      ],
+    };
+
+    const { nodes } = await buildTreeLayout(graph, { meId: "me" });
+    const y = new Map(nodes.map((n) => [n.id, n.position.y]));
+
+    // Great-Grandpa at top, Grandpa & Great-Uncle on next level
+    expect(y.get("ggp")!).toBeLessThan(y.get("gp")!);
+    expect(y.get("gp")).toBe(y.get("great_uncle"));
+
+    // Mom and Mom's Cousin align on the exact same level
+    expect(y.get("mom")).toBe(y.get("mom_cousin"));
+    expect(y.get("gp")!).toBeLessThan(y.get("mom")!);
+
+    // Me, Sister 1, Sister 2, and Mom's Cousin's Kid all align on the exact same level
+    expect(y.get("me")).toBe(y.get("sis1"));
+    expect(y.get("me")).toBe(y.get("sis2"));
+    expect(y.get("me")).toBe(y.get("cousin_kid"));
+    expect(y.get("mom")!).toBeLessThan(y.get("me")!);
+
+    // My Kid sits strictly below our level
+    expect(y.get("me")!).toBeLessThan(y.get("my_kid")!);
+  });
 });

@@ -34,42 +34,123 @@ export interface UnionFlowData extends Record<string, unknown> {
   branchColor: string;
 }
 
+export interface GenerationFlowData extends Record<string, unknown> {
+  generation: number;
+  label: string;
+  sublabel?: string;
+  isMeLevel: boolean;
+}
+
 export interface LayoutResult {
-  nodes: Node<PersonFlowData | UnionFlowData>[];
+  nodes: Node<PersonFlowData | UnionFlowData | GenerationFlowData>[];
   edges: Edge[];
   generations: Map<string, number>;
 }
 
 /**
- * Computes topological generation ranks where parents sit strictly above children
- * and partners align on the exact same horizontal generation row.
+ * Computes consistent generational ranks via bidirectional potential propagation:
+ * - Spouses in a union share the exact same level (delta = 0).
+ * - Siblings in the same union share the exact same level (delta = 0), even if parents are unknown.
+ * - Parent -> Child increments level by +1 (and Child -> Parent decrements by -1).
+ * Normalizes each component so the highest ancestor sits at level 0.
  */
 export function assignGenerations(
   persons: PersonNode[],
   unions: UnionNode[]
 ): Map<string, number> {
-  const gen = new Map<string, number>();
-  for (const p of persons) gen.set(p.id, 0);
+  const relEdges = new Map<string, Array<{ to: string; delta: number }>>();
+  for (const p of persons) relEdges.set(p.id, []);
 
-  const maxIter = Math.max(4, persons.length * 2 + 2);
+  const addRel = (from: string, to: string, delta: number) => {
+    relEdges.get(from)?.push({ to, delta });
+  };
+
+  for (const u of unions) {
+    for (let i = 0; i < u.partnerIds.length; i++) {
+      for (let j = i + 1; j < u.partnerIds.length; j++) {
+        addRel(u.partnerIds[i], u.partnerIds[j], 0);
+        addRel(u.partnerIds[j], u.partnerIds[i], 0);
+      }
+    }
+    for (let i = 0; i < u.childIds.length; i++) {
+      for (let j = i + 1; j < u.childIds.length; j++) {
+        addRel(u.childIds[i], u.childIds[j], 0);
+        addRel(u.childIds[j], u.childIds[i], 0);
+      }
+    }
+    for (const pId of u.partnerIds) {
+      for (const cId of u.childIds) {
+        addRel(pId, cId, 1);
+        addRel(cId, pId, -1);
+      }
+    }
+  }
+
+  const gen = new Map<string, number>();
+
+  for (const person of persons) {
+    if (gen.has(person.id)) continue;
+
+    const compIds: string[] = [];
+    const queue: string[] = [person.id];
+    gen.set(person.id, 0);
+
+    while (queue.length > 0) {
+      const curr = queue.shift()!;
+      compIds.push(curr);
+      const currGen = gen.get(curr)!;
+      for (const edge of relEdges.get(curr) ?? []) {
+        if (!gen.has(edge.to)) {
+          gen.set(edge.to, currGen + edge.delta);
+          queue.push(edge.to);
+        }
+      }
+    }
+
+    // Shift component so its earliest ancestor starts at 0
+    let minCompGen = Infinity;
+    for (const id of compIds) {
+      minCompGen = Math.min(minCompGen, gen.get(id) ?? 0);
+    }
+    if (Number.isFinite(minCompGen) && minCompGen !== 0) {
+      for (const id of compIds) {
+        gen.set(id, (gen.get(id) ?? 0) - minCompGen);
+      }
+    }
+  }
+
+  // Final topological sanity pass so children always sit strictly below parents even in complex DAGs
+  const maxIter = Math.max(4, persons.length + 2);
   for (let iter = 0; iter < maxIter; iter++) {
     let changed = false;
     for (const u of unions) {
-      let maxPartnerGen = 0;
-      for (const pId of u.partnerIds) {
-        maxPartnerGen = Math.max(maxPartnerGen, gen.get(pId) ?? 0);
-      }
-      for (const pId of u.partnerIds) {
-        if ((gen.get(pId) ?? 0) < maxPartnerGen) {
-          gen.set(pId, maxPartnerGen);
-          changed = true;
+      if (u.partnerIds.length > 0) {
+        let maxPartnerGen = 0;
+        for (const pId of u.partnerIds) {
+          maxPartnerGen = Math.max(maxPartnerGen, gen.get(pId) ?? 0);
         }
-      }
-      for (const cId of u.childIds) {
-        const targetGen = maxPartnerGen + 1;
-        if ((gen.get(cId) ?? 0) < targetGen) {
-          gen.set(cId, targetGen);
-          changed = true;
+        for (const pId of u.partnerIds) {
+          if ((gen.get(pId) ?? 0) < maxPartnerGen) {
+            gen.set(pId, maxPartnerGen);
+            changed = true;
+          }
+        }
+        for (const cId of u.childIds) {
+          if ((gen.get(cId) ?? 0) < maxPartnerGen + 1) {
+            gen.set(cId, maxPartnerGen + 1);
+            changed = true;
+          }
+        }
+      } else if (u.childIds.length > 1) {
+        let maxChildGen = 0;
+        for (const cId of u.childIds) {
+          maxChildGen = Math.max(maxChildGen, gen.get(cId) ?? 0);
+        }
+        for (const cId of u.childIds) {
+          if ((gen.get(cId) ?? 0) < maxChildGen) {
+            gen.set(cId, maxChildGen);
+            changed = true;
+          }
         }
       }
     }
@@ -422,7 +503,7 @@ export async function buildTreeLayout(
   }
 
   // Emit positioned PersonNodes, UnionNodes, and clean orthogonal Edges
-  const flowNodes: Node<PersonFlowData | UnionFlowData>[] = [];
+  const flowNodes: Node<PersonFlowData | UnionFlowData | GenerationFlowData>[] = [];
   const flowEdges: Edge[] = [];
   const personPos = new Map<string, { x: number; y: number }>();
 
@@ -550,6 +631,45 @@ export async function buildTreeLayout(
         targetHandle: "top",
         type: "smoothstep",
         style: { stroke: colors.get(cId) ?? unionColor, strokeWidth: 2.2 },
+      });
+    }
+  }
+
+  // Emit subtle Generation Level indicators along the left margin
+  if (personPos.size > 0) {
+    let minX = Infinity;
+    const uniqueGens = new Set<number>();
+    for (const [pid, pos] of personPos.entries()) {
+      minX = Math.min(minX, pos.x);
+      uniqueGens.add(generations.get(pid) ?? 0);
+    }
+    const meGen = options.meId ? generations.get(options.meId) ?? null : null;
+    const sortedGens = Array.from(uniqueGens).sort((a, b) => a - b);
+
+    for (const g of sortedGens) {
+      const diff = meGen !== null ? g - meGen : null;
+      const sublabel =
+        diff === null
+          ? undefined
+          : diff === 0
+            ? "Your Level"
+            : diff < 0
+              ? `${Math.abs(diff)} Level${Math.abs(diff) > 1 ? "s" : ""} Up`
+              : `${diff} Level${diff > 1 ? "s" : ""} Down`;
+
+      flowNodes.push({
+        id: `gen_label_${g}`,
+        type: "generationNode",
+        position: { x: minX - 150, y: g * GENERATION_ROW_HEIGHT + 22 },
+        selectable: false,
+        draggable: false,
+        focusable: false,
+        data: {
+          generation: g,
+          label: `Gen ${g + 1}`,
+          sublabel,
+          isMeLevel: diff === 0,
+        },
       });
     }
   }

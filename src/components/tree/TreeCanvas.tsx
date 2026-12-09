@@ -15,6 +15,7 @@ import {
 import "@xyflow/react/dist/style.css";
 import {
   GitMerge,
+  Globe,
   Layers,
   Plus,
   Search,
@@ -25,8 +26,10 @@ import {
 } from "lucide-react";
 import type { TreeBundle } from "@/lib/db/repository";
 import { computeKinship, computeLineageBuckets } from "@/lib/graph/kinship";
+import { translateKinship, type KinshipLanguage } from "@/lib/graph/kinship-i18n";
 import {
   buildTreeLayout,
+  type GenerationFlowData,
   type PersonFlowData,
   type UnionFlowData,
 } from "@/lib/graph/layout";
@@ -37,6 +40,7 @@ import type {
   PersonNode as PersonModel,
 } from "@/lib/graph/types";
 import { FloatingTray } from "./FloatingTray";
+import { GenerationNode } from "./GenerationNode";
 import { PersonDrawer } from "./PersonDrawer";
 import { PersonNode } from "./PersonNode";
 import { QuickAddModal } from "./QuickAddModal";
@@ -47,6 +51,7 @@ import { UnionNode } from "./UnionNode";
 const nodeTypes = {
   personNode: PersonNode,
   unionNode: UnionNode,
+  generationNode: GenerationNode,
 };
 
 interface TreeCanvasInnerProps {
@@ -62,6 +67,7 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
   );
   const [selectedPersonId, setSelectedPersonId] = useState<string | null>(null);
   const [meId, setMeId] = useState<string | null>(null);
+  const [kinshipLang, setKinshipLang] = useState<KinshipLanguage>("en");
   const [lineageFilter, setLineageFilter] = useState<"all" | "maternal" | "paternal">(
     "all"
   );
@@ -77,7 +83,7 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
 
   const [layoutState, setLayoutState] = useState<{
     key: string;
-    nodes: Node<PersonFlowData | UnionFlowData>[];
+    nodes: Node<PersonFlowData | UnionFlowData | GenerationFlowData>[];
     edges: Edge[];
   } | null>(null);
 
@@ -104,10 +110,10 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
     for (const p of bundle.graph.persons) {
       if (p.id === meId) continue;
       const res = computeKinship(bundle.graph, meId, p.id);
-      if (res) map.set(p.id, res.label);
+      if (res) map.set(p.id, translateKinship(res, kinshipLang));
     }
     return map;
-  }, [bundle.graph, meId]);
+  }, [bundle.graph, meId, kinshipLang]);
 
   const dimmedIds = useMemo(() => {
     if (!meId || lineageFilter === "all") return undefined;
@@ -120,7 +126,7 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
     return dimmed;
   }, [bundle.graph, meId, lineageFilter]);
 
-  const layoutKey = `${bundle.graph.persons.length}:${bundle.graph.unions.length}:${bundle.graph.persons.map((p) => p.displayName).join(",")}:${activeCluster?.componentId ?? ""}:${meId ?? ""}:${lineageFilter}:${selectedPersonId ?? ""}`;
+  const layoutKey = `${bundle.graph.persons.length}:${bundle.graph.unions.length}:${bundle.graph.persons.map((p) => p.displayName).join(",")}:${activeCluster?.componentId ?? ""}:${meId ?? ""}:${kinshipLang}:${lineageFilter}:${selectedPersonId ?? ""}`;
   const layoutLoading = layoutState?.key !== layoutKey;
   const nodes = layoutState?.nodes ?? [];
   const edges = layoutState?.edges ?? [];
@@ -304,6 +310,20 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
 
           {/* Action Buttons */}
           <div className="order-2 flex items-center gap-1.5 sm:order-3 sm:gap-2">
+            <label className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2 py-1.5 text-xs font-semibold text-slate-700">
+              <Globe className="h-3.5 w-3.5 text-teal-700" />
+              <select
+                aria-label="Relationship language"
+                value={kinshipLang}
+                onChange={(e) => setKinshipLang(e.target.value as KinshipLanguage)}
+                className="bg-transparent text-xs font-semibold text-slate-800 outline-none"
+              >
+                <option value="en">EN</option>
+                <option value="hi">हिन्दी</option>
+                <option value="mr">मराठी</option>
+              </select>
+            </label>
+
             <button
               type="button"
               onClick={() => setTrayOpen((v) => !v)}
@@ -434,10 +454,13 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
           <Controls className="!rounded-xl !border-slate-200 !bg-white !shadow-md" />
           <MiniMap
             className="hidden !rounded-xl !border-slate-200 !bg-white/95 sm:block"
-            nodeColor={(n) =>
-              ((n.data as PersonFlowData | undefined)?.branchColor as string) ??
-              "#0f766e"
-            }
+            nodeColor={(n) => {
+              if (n.type === "generationNode") return "transparent";
+              return (
+                ((n.data as PersonFlowData | undefined)?.branchColor as string) ??
+                "#0f766e"
+              );
+            }}
           />
         </ReactFlow>
       </div>
@@ -459,6 +482,8 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
         graph={bundle.graph}
         role={bundle.role}
         meId={meId}
+        kinshipLang={kinshipLang}
+        onChangeKinshipLang={setKinshipLang}
         onSetAsMe={(id) => {
           setMeId(id);
           setLineageFilter("all");
