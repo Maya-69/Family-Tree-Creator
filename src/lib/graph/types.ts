@@ -47,6 +47,7 @@ export interface SubmissionRecord {
   anchorText: string | null;
   anchorRelation: AnchorRelationType | null;
   candidatePersonId: string | null;
+  candidatePersonIds?: string[];
   matchScore: number | null;
   clusterPersonIds: string[];
   createdAt: string;

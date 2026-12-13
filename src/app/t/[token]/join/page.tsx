@@ -74,6 +74,7 @@ export default async function JoinTreePage({
         <JoinForm
           token={token}
           treeTitle={bundle.graph.title}
+          rootPersonId={bundle.graph.rootPersonId}
           existingPersons={bundle.graph.persons}
           existingUnions={bundle.graph.unions}
         />

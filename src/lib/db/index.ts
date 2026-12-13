@@ -30,7 +30,11 @@ export function getDb(): PostgresJsDatabase<typeof schema> | null {
   if (!globalCache.__drizzleDb) {
     const client = postgres(process.env.DATABASE_URL!, {
       prepare: false, // Required for Supabase Transaction Pooler (port 6543)
+      fetch_types: false,
       max: 5,
+      idle_timeout: 20,
+      max_lifetime: 60 * 5,
+      connect_timeout: 15,
     });
     globalCache.__pgClient = client;
     globalCache.__drizzleDb = drizzle(client, { schema });

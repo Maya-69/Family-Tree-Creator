@@ -9,7 +9,8 @@ import {
   mergePersons,
 } from "@/lib/graph/components";
 import { wouldCreateCycle } from "@/lib/graph/cycle";
-import { rankMatchCandidates } from "@/lib/graph/matcher";
+import { resolveDisplayTitle } from "@/lib/graph/labels";
+import { evaluateAnchorMatch } from "@/lib/graph/matcher";
 import type {
   AnchorRelationType,
   ComponentCluster,
@@ -354,12 +355,11 @@ function deriveBirthYear(
 
 function resolvePersonName(
   rawName: string | undefined,
-  isUnknownName: boolean | undefined,
-  fallbackLabel = "Unknown Relative"
+  isUnknownName: boolean | undefined
 ): { displayName: string; isPlaceholder: boolean } {
   const trimmed = (rawName ?? "").trim();
   if (isUnknownName || !trimmed) {
-    return { displayName: trimmed || fallbackLabel, isPlaceholder: true };
+    return { displayName: "", isPlaceholder: true };
   }
   return { displayName: trimmed, isPlaceholder: false };
 }
@@ -374,6 +374,7 @@ function applySubmissionToGraph(
   message: string;
   anchorText: string | null;
   candidatePersonId: string | null;
+  candidatePersonIds: string[];
   matchScore: number | null;
   placeholderPersonId: string | null;
 } {
@@ -396,8 +397,7 @@ function applySubmissionToGraph(
 
   const selfResolved = resolvePersonName(
     input.self.displayName,
-    input.self.isUnknownName,
-    "Unknown Relative"
+    input.self.isUnknownName
   );
 
   working.persons.push({
@@ -419,18 +419,9 @@ function applySubmissionToGraph(
     tempToRealId.set(rel.tempId, relId);
     createdPersonIds.push(relId);
 
-    const relFallback =
-      rel.relationToSelf === "parent"
-        ? "Unknown Parent"
-        : rel.relationToSelf === "child"
-          ? "Unknown Child"
-          : rel.relationToSelf === "sibling"
-            ? "Unknown Sibling"
-            : "Unknown Spouse";
     const relResolved = resolvePersonName(
       rel.displayName,
-      rel.isUnknownName,
-      relFallback
+      rel.isUnknownName
     );
 
     working.persons.push({
@@ -468,6 +459,7 @@ function applySubmissionToGraph(
         "Saved safely in Waiting to Connect! They won't be falsely joined until the in-between family members are added.",
       anchorText: null,
       candidatePersonId: null,
+      candidatePersonIds: [],
       matchScore: null,
       placeholderPersonId: null,
     };
@@ -504,6 +496,7 @@ function applySubmissionToGraph(
       message: `Connected directly to ${anchorPerson?.displayName ?? "the main tree"}!`,
       anchorText: anchorPerson?.displayName ?? null,
       candidatePersonId: input.anchor.existingPersonId,
+      candidatePersonIds: [input.anchor.existingPersonId],
       matchScore: 1,
       placeholderPersonId: null,
     };
@@ -519,6 +512,7 @@ function applySubmissionToGraph(
       message: "Saved to Waiting to Connect tray until a common relative is added.",
       anchorText: null,
       candidatePersonId: null,
+      candidatePersonIds: [],
       matchScore: null,
       placeholderPersonId: null,
     };
@@ -528,15 +522,15 @@ function applySubmissionToGraph(
     .filter((p) => createdSet.has(p.id))
     .map((p) => p.displayName);
 
-  const candidates = rankMatchCandidates(working, {
+  const evaluation = evaluateAnchorMatch(working, {
     displayName: anchorName,
     birthYear: input.anchor.anchorBirthYear ?? null,
     neighborNames,
     excludeIds: createdPersonIds,
   });
 
-  const top = candidates[0];
-  if (top && top.tier === "auto_link") {
+  const top = evaluation.topCandidate;
+  if (evaluation.outcome === "auto_link" && top) {
     working = connectRelation(working, subjectId, top.personId, input.anchor.relation);
     return {
       nextGraph: working,
@@ -545,6 +539,7 @@ function applySubmissionToGraph(
       message: `Automatically matched "${anchorName}" to ${top.displayName} and stitched into the tree!`,
       anchorText: anchorName,
       candidatePersonId: top.personId,
+      candidatePersonIds: [top.personId],
       matchScore: top.score,
       placeholderPersonId: null,
     };
@@ -566,14 +561,19 @@ function applySubmissionToGraph(
   });
   working = connectRelation(working, subjectId, placeholderId, input.anchor.relation);
 
-  if (top && top.tier === "needs_review") {
+  if (evaluation.outcome === "needs_review" && top) {
+    const candidateIds = evaluation.reviewCandidates.map((c) => c.personId);
+    const reviewMsg = evaluation.ambiguous
+      ? `Found ${candidateIds.length} possible "${anchorName}" matches in the tree — parked safely for the tree creator to confirm the right person.`
+      : `Parked safely in Waiting Tray and flagged possible match "${top.displayName}" for the tree creator to confirm.`;
     return {
       nextGraph: working,
       createdPersonIds,
       status: "needs_review",
-      message: `Parked safely in Waiting Tray and flagged possible match "${top.displayName}" for the tree creator to confirm.`,
+      message: reviewMsg,
       anchorText: anchorName,
       candidatePersonId: top.personId,
+      candidatePersonIds: candidateIds,
       matchScore: top.score,
       placeholderPersonId: placeholderId,
     };
@@ -586,6 +586,7 @@ function applySubmissionToGraph(
     message: `Saved in Waiting to Connect! Once someone adds "${anchorName}", this branch will snap into the tree.`,
     anchorText: anchorName,
     candidatePersonId: null,
+    candidatePersonIds: [],
     matchScore: top?.score ?? null,
     placeholderPersonId: placeholderId,
   };
@@ -694,12 +695,22 @@ export async function createTree(
     };
   }
 
+  let validOwnerId: string | null = null;
+  if (ownerAccountId) {
+    const [acct] = await db
+      .select({ id: creatorAccounts.id })
+      .from(creatorAccounts)
+      .where(eq(creatorAccounts.id, ownerAccountId))
+      .limit(1);
+    validOwnerId = acct ? acct.id : null;
+  }
+
   const created = await db.transaction(async (tx) => {
     const [treeRow] = await tx
       .insert(trees)
       .values({
         title: input.title,
-        ownerAccountId: ownerAccountId ?? null,
+        ownerAccountId: validOwnerId,
         encryptedTokens,
       })
       .returning();
@@ -827,18 +838,31 @@ async function loadPostgresGraph(treeId: string): Promise<{
     })),
   };
 
-  const subRecords: SubmissionRecord[] = subRows.map((s) => ({
-    id: s.id,
-    treeId: s.treeId,
-    status: s.status as SubmissionRecord["status"],
-    submittedByName: s.submittedByName,
-    anchorText: s.anchorText,
-    anchorRelation: s.anchorRelation as AnchorRelationType | null,
-    candidatePersonId: s.candidatePersonId,
-    matchScore: s.matchScore,
-    clusterPersonIds: s.clusterPersonIds ?? [],
-    createdAt: s.createdAt.toISOString(),
-  }));
+  const subRecords: SubmissionRecord[] = subRows.map((s) => {
+    const payload = (s.payloadJson ?? {}) as Record<string, unknown>;
+    const rawIds = Array.isArray(payload.candidateIds)
+      ? payload.candidateIds.filter((id): id is string => typeof id === "string")
+      : [];
+    const candidatePersonIds =
+      rawIds.length > 0
+        ? rawIds
+        : s.candidatePersonId
+          ? [s.candidatePersonId]
+          : [];
+    return {
+      id: s.id,
+      treeId: s.treeId,
+      status: s.status as SubmissionRecord["status"],
+      submittedByName: s.submittedByName,
+      anchorText: s.anchorText,
+      anchorRelation: s.anchorRelation as AnchorRelationType | null,
+      candidatePersonId: s.candidatePersonId,
+      candidatePersonIds,
+      matchScore: s.matchScore,
+      clusterPersonIds: s.clusterPersonIds ?? [],
+      createdAt: s.createdAt.toISOString(),
+    };
+  });
 
   return { graph, submissions: subRecords };
 }
@@ -865,8 +889,10 @@ async function syncGraphInTx(
       old.displayName !== p.displayName ||
       old.birthYear !== p.birthYear ||
       old.birthDate !== p.birthDate ||
+      old.gender !== p.gender ||
       old.bio !== p.bio ||
       old.photoUrl !== p.photoUrl ||
+      old.isLiving !== p.isLiving ||
       Boolean(old.isPlaceholder) !== Boolean(p.isPlaceholder)
     );
   });
@@ -902,8 +928,10 @@ async function syncGraphInTx(
           displayName: p.displayName,
           birthYear: p.birthYear,
           birthDate: p.birthDate ?? null,
+          gender: p.gender,
           bio: p.bio,
           photoUrl: p.photoUrl,
+          isLiving: p.isLiving,
           isPlaceholder: Boolean(p.isPlaceholder),
         })
         .where(eq(persons.id, p.id))
@@ -1013,14 +1041,22 @@ export async function submitBranch(
 
     const applied = applySubmissionToGraph(record.graph, input);
     record.graph = applied.nextGraph;
+    const selfNode = applied.nextGraph.persons.find(
+      (p) => p.id === applied.createdPersonIds[0]
+    );
+    const submittedByLabel =
+      input.self.displayName.trim() ||
+      (selfNode ? resolveDisplayTitle(applied.nextGraph, selfNode) : "Unnamed Relative");
+
     record.submissions.unshift({
       id: newUuid(),
       treeId,
       status: applied.status,
-      submittedByName: input.self.displayName,
+      submittedByName: submittedByLabel,
       anchorText: applied.anchorText,
       anchorRelation: input.anchor.relation,
       candidatePersonId: applied.candidatePersonId,
+      candidatePersonIds: applied.candidatePersonIds,
       matchScore: applied.matchScore,
       clusterPersonIds: applied.createdPersonIds,
       createdAt: new Date().toISOString(),
@@ -1051,13 +1087,20 @@ export async function submitBranch(
 
   const applied = applySubmissionToGraph(loaded.graph, input);
 
+  const selfNode = applied.nextGraph.persons.find(
+    (p) => p.id === applied.createdPersonIds[0]
+  );
+  const submittedByLabel =
+    input.self.displayName.trim() ||
+    (selfNode ? resolveDisplayTitle(applied.nextGraph, selfNode) : "Unnamed Relative");
+
   await db.transaction(async (tx) => {
     await syncGraphInTx(tx, treeId, loaded.graph, applied.nextGraph);
     await Promise.all([
       tx.insert(submissions).values({
         treeId,
         status: applied.status,
-        submittedByName: input.self.displayName,
+        submittedByName: submittedByLabel,
         anchorText: applied.anchorText,
         anchorRelation: input.anchor.relation,
         candidatePersonId: applied.candidatePersonId,
@@ -1065,6 +1108,7 @@ export async function submitBranch(
         clusterPersonIds: applied.createdPersonIds,
         payloadJson: {
           placeholderPersonId: applied.placeholderPersonId,
+          candidateIds: applied.candidatePersonIds,
         },
       }),
       tx.insert(auditLogs).values({
@@ -1180,9 +1224,19 @@ export async function performAdminReview(
       .limit(1);
     if (!sub) throw new Error("Submission not found");
 
-    const stubId = (sub.clusterPersonIds ?? []).find((id) =>
-      loaded.graph.persons.some((p) => p.id === id && p.isPlaceholder)
-    );
+    const payloadObj = (sub.payloadJson ?? {}) as Record<string, unknown>;
+    const explicitStubId =
+      typeof payloadObj.placeholderPersonId === "string"
+        ? payloadObj.placeholderPersonId
+        : null;
+    const stubId =
+      (explicitStubId &&
+      loaded.graph.persons.some((p) => p.id === explicitStubId)
+        ? explicitStubId
+        : null) ??
+      (sub.clusterPersonIds ?? []).find((id) =>
+        loaded.graph.persons.some((p) => p.id === id && p.isPlaceholder)
+      );
     await db!.transaction(async (tx) => {
       if (stubId) {
         const nextGraph = mergePersons(loaded.graph, action.targetPersonId, stubId);
@@ -1275,15 +1329,7 @@ export async function quickAddNode(
   actorRole: InviteRole,
   input: QuickAddNodeInput
 ): Promise<{ personId: string; displayName: string }> {
-  const fallback =
-    input.relation === "child_of_anchor"
-      ? "Unknown Child"
-      : input.relation === "parent_of_anchor"
-        ? "Unknown Parent"
-        : input.relation === "sibling_of_anchor"
-          ? "Unknown Sibling"
-          : "Unknown Spouse";
-  const resolved = resolvePersonName(input.displayName, input.isUnknownName, fallback);
+  const resolved = resolvePersonName(input.displayName, input.isUnknownName);
   const newId = newUuid();
 
   const buildUpdatedGraph = (current: GraphState): GraphState => {
@@ -1327,7 +1373,11 @@ export async function quickAddNode(
     if (!record) throw new Error("Tree not found");
     record.graph = buildUpdatedGraph(record.graph);
     writeLocalStore(store);
-    return { personId: newId, displayName: resolved.displayName };
+    const createdPerson = record.graph.persons.find((p) => p.id === newId);
+    const computedLabel = createdPerson
+      ? resolveDisplayTitle(record.graph, createdPerson)
+      : resolved.displayName;
+    return { personId: newId, displayName: computedLabel };
   }
 
   const loaded = await loadPostgresGraph(treeId);
@@ -1349,7 +1399,11 @@ export async function quickAddNode(
     });
   });
 
-  return { personId: newId, displayName: resolved.displayName };
+  const createdPerson = nextGraph.persons.find((p) => p.id === newId);
+  const computedLabel = createdPerson
+    ? resolveDisplayTitle(nextGraph, createdPerson)
+    : resolved.displayName;
+  return { personId: newId, displayName: computedLabel };
 }
 
 export async function updatePersonDetails(
@@ -1367,8 +1421,10 @@ export async function updatePersonDetails(
     if (actorRole !== "admin" && !target.isPlaceholder) {
       throw new Error("Only the tree creator can edit non-placeholder profiles.");
     }
-    target.displayName = input.displayName.trim();
-    target.isPlaceholder = input.isPlaceholder ?? false;
+    const trimmedName = input.displayName.trim();
+    const isBlank = trimmedName.length === 0;
+    target.displayName = trimmedName;
+    target.isPlaceholder = isBlank ? true : input.isPlaceholder ?? false;
     if (input.birthDate !== undefined) target.birthDate = input.birthDate;
     if (input.birthYear !== undefined || input.birthDate !== undefined) {
       target.birthYear = deriveBirthYear(input.birthYear, input.birthDate ?? target.birthDate);
@@ -1398,11 +1454,14 @@ export async function updatePersonDetails(
       ? deriveBirthYear(input.birthYear, nextBirthDate)
       : existing.birthYear;
 
+  const trimmedName = input.displayName.trim();
+  const isBlank = trimmedName.length === 0;
+
   await db
     .update(persons)
     .set({
-      displayName: input.displayName.trim(),
-      isPlaceholder: input.isPlaceholder ?? false,
+      displayName: trimmedName,
+      isPlaceholder: isBlank ? true : input.isPlaceholder ?? false,
       birthDate: nextBirthDate,
       birthYear: nextBirthYear,
       gender: input.gender ?? existing.gender,

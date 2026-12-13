@@ -1,6 +1,7 @@
 "use client";
 
 import { GitBranch, Layers, X } from "lucide-react";
+import { isUnnamedNode, resolveDisplayTitle } from "@/lib/graph/labels";
 import type { ComponentCluster, GraphState } from "@/lib/graph/types";
 
 interface FloatingTrayProps {
@@ -96,8 +97,8 @@ export function FloatingTray({
                         }}
                         className="rounded-lg bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 ring-1 ring-slate-200 hover:ring-teal-400"
                       >
-                        {p.displayName}
-                        {p.isPlaceholder ? " (needed)" : ""}
+                        {resolveDisplayTitle(graph, p)}
+                        {p.isPlaceholder && !isUnnamedNode(p) ? " (needed)" : ""}
                       </button>
                     );
                   })}

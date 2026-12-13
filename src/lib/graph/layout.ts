@@ -1,4 +1,12 @@
 import type { Edge, Node } from "@xyflow/react";
+import type { KinshipLanguage } from "./kinship-i18n";
+import {
+  describePrimaryRelation,
+  getDuplicateNameSet,
+  isUnnamedNode,
+  resolveDisplayTitle,
+} from "./labels";
+import { normalizeName } from "./matcher";
 import type { GraphState, PersonNode, UnionNode } from "./types";
 
 const BRANCH_PALETTE = [
@@ -21,12 +29,15 @@ const GENERATION_ROW_HEIGHT = 188;
 
 export interface PersonFlowData extends Record<string, unknown> {
   person: PersonNode;
+  resolvedName: string;
+  isUnnamed: boolean;
   branchColor: string;
   generation: number;
   isMe: boolean;
   isHighlighted: boolean;
   isDimmed?: boolean;
   kinshipBadge?: string | null;
+  duplicateHint?: string | null;
 }
 
 export interface UnionFlowData extends Record<string, unknown> {
@@ -248,6 +259,7 @@ export interface LayoutOptions {
   highlightedId?: string | null;
   dimmedIds?: Set<string>;
   kinshipLabels?: Map<string, string>;
+  kinshipLang?: KinshipLanguage;
 }
 
 /**
@@ -278,6 +290,7 @@ export async function buildTreeLayout(
 
   const generations = assignGenerations(persons, unions);
   const colors = assignBranchColors(persons, unions, generations);
+  const duplicateNames = getDuplicateNameSet(graph.persons);
 
   const hasParents = new Set<string>();
   for (const u of unions) {
@@ -516,18 +529,32 @@ export async function buildTreeLayout(
       personPos.set(pId, { x, y });
 
       const person = personById.get(pId)!;
+      const isUnnamed = isUnnamedNode(person);
+      const resolvedName = resolveDisplayTitle(
+        graph,
+        person,
+        options.kinshipLang ?? "en"
+      );
+      const isDuplicateName =
+        !isUnnamed && duplicateNames.has(normalizeName(person.displayName));
+      const duplicateHint = isDuplicateName
+        ? describePrimaryRelation(graph, person)
+        : null;
       flowNodes.push({
         id: person.id,
         type: "personNode",
         position: { x, y },
         data: {
           person,
+          resolvedName,
+          isUnnamed,
           branchColor: colors.get(person.id) ?? BRANCH_PALETTE[0],
           generation: blk.gen,
           isMe: options.meId === person.id,
           isHighlighted: options.highlightedId === person.id,
           isDimmed: options.dimmedIds ? options.dimmedIds.has(person.id) : false,
           kinshipBadge: options.kinshipLabels?.get(person.id) ?? null,
+          duplicateHint,
         },
       });
     });

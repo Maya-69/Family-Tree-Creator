@@ -7,7 +7,8 @@ import { HelpCircle } from "lucide-react";
 import type { PersonFlowData } from "@/lib/graph/layout";
 
 function initials(name: string): string {
-  const parts = name.trim().split(/\s+/);
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "?";
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
   return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
 }
@@ -16,8 +17,19 @@ export const PersonNode = memo(function PersonNode({
   data,
   selected,
 }: NodeProps) {
-  const { person, branchColor, isMe, isHighlighted, isDimmed, kinshipBadge } =
-    data as PersonFlowData;
+  const {
+    person,
+    resolvedName,
+    isUnnamed,
+    branchColor,
+    isMe,
+    isHighlighted,
+    isDimmed,
+    kinshipBadge,
+    duplicateHint,
+  } = data as PersonFlowData;
+  const displayTitle = resolvedName || person.displayName || "Unnamed Relative";
+  const showDashed = Boolean(person.isPlaceholder || isUnnamed);
 
   return (
     <div
@@ -25,7 +37,7 @@ export const PersonNode = memo(function PersonNode({
         selected || isHighlighted
           ? "ring-4 ring-teal-500/40 shadow-md scale-[1.03]"
           : "hover:shadow-md"
-      } ${person.isPlaceholder ? "border-dashed opacity-90" : ""} ${
+      } ${showDashed ? "border-dashed opacity-95" : ""} ${
         isDimmed ? "opacity-30 grayscale-[40%]" : ""
       }`}
       style={{
@@ -73,13 +85,13 @@ export const PersonNode = memo(function PersonNode({
       {person.photoUrl ? (
         <Image
           src={person.photoUrl}
-          alt={person.displayName}
+          alt={displayTitle}
           width={44}
           height={44}
           unoptimized
           className="h-11 w-11 shrink-0 rounded-full object-cover ring-2 ring-slate-100"
         />
-      ) : person.isPlaceholder ? (
+      ) : showDashed ? (
         <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border-2 border-dashed border-amber-400 bg-amber-50 text-amber-700">
           <HelpCircle className="h-5 w-5" />
         </div>
@@ -88,18 +100,29 @@ export const PersonNode = memo(function PersonNode({
           className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white shadow-inner"
           style={{ backgroundColor: branchColor }}
         >
-          {initials(person.displayName)}
+          {initials(displayTitle)}
         </div>
       )}
 
       <div className="min-w-0 flex-1">
-        <p className="truncate text-sm font-semibold leading-tight text-slate-900">
-          {person.displayName}
+        <p
+          className="truncate text-sm font-semibold leading-tight text-slate-900"
+          title={displayTitle}
+        >
+          {displayTitle}
         </p>
+        {duplicateHint && (
+          <p
+            className="truncate text-[10px] font-medium text-teal-800"
+            title={duplicateHint}
+          >
+            {duplicateHint}
+          </p>
+        )}
         <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-slate-500">
-          {person.isPlaceholder ? (
+          {showDashed ? (
             <span className="rounded bg-amber-100 px-1.5 py-0.2 text-[10px] font-medium text-amber-800">
-              Empty leaf · click to name
+              {isUnnamed ? "Blank node · click to edit" : "Empty leaf · click to name"}
             </span>
           ) : person.birthYear ? (
             <span>b. {person.birthYear}</span>

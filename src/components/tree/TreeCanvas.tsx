@@ -28,12 +28,18 @@ import type { TreeBundle } from "@/lib/db/repository";
 import { computeKinship, computeLineageBuckets } from "@/lib/graph/kinship";
 import { translateKinship, type KinshipLanguage } from "@/lib/graph/kinship-i18n";
 import {
+  describePersonContext,
+  getDuplicateNameSet,
+  isUnnamedNode,
+  resolveDisplayTitle,
+} from "@/lib/graph/labels";
+import {
   buildTreeLayout,
   type GenerationFlowData,
   type PersonFlowData,
   type UnionFlowData,
 } from "@/lib/graph/layout";
-import { searchPersons } from "@/lib/graph/matcher";
+import { normalizeName, searchPersons } from "@/lib/graph/matcher";
 import type {
   AnchorRelationType,
   GenderOption,
@@ -143,6 +149,7 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
       highlightedId: selectedPersonId,
       dimmedIds,
       kinshipLabels,
+      kinshipLang,
     })
       .then((res) => {
         if (cancelled) return;
@@ -175,14 +182,34 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
     selectedPersonId,
     dimmedIds,
     kinshipLabels,
+    kinshipLang,
     layoutKey,
     fitView,
   ]);
 
-  const searchResults = useMemo(
-    () => (searchQuery.trim() ? searchPersons(bundle.graph.persons, searchQuery, 8) : []),
-    [bundle.graph.persons, searchQuery]
+  const duplicateNames = useMemo(
+    () => getDuplicateNameSet(bundle.graph.persons),
+    [bundle.graph.persons]
   );
+
+  const focalLineageBuckets = useMemo(() => {
+    const anchor = meId ?? bundle.graph.rootPersonId;
+    return anchor ? computeLineageBuckets(bundle.graph, anchor) : undefined;
+  }, [bundle.graph, meId]);
+
+  const searchResults = useMemo(() => {
+    const q = searchQuery.trim();
+    if (!q) return [];
+    const byName = searchPersons(bundle.graph.persons, q, 8);
+    const seen = new Set(byName.map((p) => p.id));
+    const lowQ = q.toLowerCase();
+    const byRelLabel = bundle.graph.persons.filter((p) => {
+      if (seen.has(p.id) || !isUnnamedNode(p)) return false;
+      const title = resolveDisplayTitle(bundle.graph, p, kinshipLang).toLowerCase();
+      return title.includes(lowQ);
+    });
+    return [...byName, ...byRelLabel].slice(0, 8);
+  }, [bundle.graph, searchQuery, kinshipLang]);
 
   const selectedPerson: PersonModel | null = useMemo(
     () => bundle.graph.persons.find((p) => p.id === selectedPersonId) ?? null,
@@ -288,22 +315,53 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
             )}
 
             {searchOpen && searchResults.length > 0 && (
-              <div className="absolute left-0 right-0 top-full z-50 mt-1.5 max-h-60 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl">
-                {searchResults.map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onClick={() => focusPerson(p.id)}
-                    className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-xs hover:bg-teal-50"
-                  >
-                    <span className="font-semibold text-slate-900">
-                      {p.displayName}
-                    </span>
-                    <span className="text-slate-400">
-                      {p.birthYear ? `b. ${p.birthYear}` : ""}
-                    </span>
-                  </button>
-                ))}
+              <div className="absolute left-0 right-0 top-full z-50 mt-1.5 max-h-64 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl">
+                {searchResults.map((p) => {
+                  const pTitle = resolveDisplayTitle(bundle.graph, p, kinshipLang);
+                  const blank = isUnnamedNode(p);
+                  const ctx = describePersonContext(
+                    bundle.graph,
+                    p,
+                    meId,
+                    focalLineageBuckets
+                  );
+                  const isDup =
+                    !blank &&
+                    duplicateNames.has(normalizeName(p.displayName));
+                  const relLabel = kinshipLabels.get(p.id);
+                  const subParts = [
+                    relLabel,
+                    blank ? ctx.lineageSideLabel : ctx.relationText,
+                    blank ? null : ctx.lineageSideLabel,
+                    ctx.birthText,
+                  ].filter(Boolean);
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => focusPerson(p.id)}
+                      className="flex w-full items-start justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs hover:bg-teal-50"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate font-semibold text-slate-900">
+                            {pTitle}
+                          </span>
+                          {isDup && (
+                            <span className="shrink-0 rounded-full bg-amber-100 px-1.5 py-0.2 text-[9px] font-semibold text-amber-800">
+                              Same name
+                            </span>
+                          )}
+                        </div>
+                        {subParts.length > 0 && (
+                          <p className="mt-0.5 truncate text-[11px] text-slate-500">
+                            {subParts.join(" · ")}
+                          </p>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -388,7 +446,10 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
           <span className="flex items-center gap-1.5 truncate">
             <Sparkles className="h-3.5 w-3.5 shrink-0 text-teal-300" />
             <span className="truncate">
-              Viewing as <strong className="font-bold">{mePerson.displayName}</strong>
+              Viewing as{" "}
+              <strong className="font-bold">
+                {resolveDisplayTitle(bundle.graph, mePerson, kinshipLang)}
+              </strong>
             </span>
           </span>
           <div className="flex items-center gap-1.5">

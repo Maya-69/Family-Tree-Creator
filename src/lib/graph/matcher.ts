@@ -210,6 +210,68 @@ export function rankMatchCandidates(
   return candidates.slice(0, limit);
 }
 
+export interface AnchorMatchEvaluation {
+  outcome: "auto_link" | "needs_review" | "none";
+  ambiguous: boolean;
+  topCandidate: MatchCandidate | null;
+  reviewCandidates: MatchCandidate[];
+}
+
+/**
+ * Evaluates anchor candidates with a same-name ambiguity guardrail:
+ * if 2+ existing persons score >= 0.65 without a clear distinguishing gap
+ * (age + neighbor overlap), never blindly auto-link — send all competing candidates to review.
+ */
+export function evaluateAnchorMatch(
+  graph: GraphState,
+  query: MatchQuery
+): AnchorMatchEvaluation {
+  const candidates = rankMatchCandidates(graph, query, 8);
+  const viable = candidates.filter((c) => c.score >= 0.65);
+
+  if (viable.length === 0) {
+    return {
+      outcome: "none",
+      ambiguous: false,
+      topCandidate: candidates[0] ?? null,
+      reviewCandidates: [],
+    };
+  }
+
+  const top = viable[0];
+  const second = viable[1];
+  const sameNormalizedCount = viable.filter(
+    (c) => normalizeName(c.displayName) === normalizeName(top.displayName)
+  ).length;
+
+  const hasClearDisambiguation =
+    !second ||
+    (top.score - second.score >= 0.12 &&
+      (top.breakdown.neighborOverlap > 0.35 ||
+        (query.birthYear !== null &&
+          query.birthYear !== undefined &&
+          top.breakdown.birthYearProximity >= 0.8)));
+
+  const ambiguous =
+    viable.length >= 2 && (sameNormalizedCount >= 2 || !hasClearDisambiguation);
+
+  if (ambiguous || top.tier === "needs_review") {
+    return {
+      outcome: "needs_review",
+      ambiguous,
+      topCandidate: top,
+      reviewCandidates: viable.slice(0, 5),
+    };
+  }
+
+  return {
+    outcome: "auto_link",
+    ambiguous: false,
+    topCandidate: top,
+    reviewCandidates: [top],
+  };
+}
+
 /**
  * Convenience search helper for the interactive tree search bar & anchor dropdown.
  */

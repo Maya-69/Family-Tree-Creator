@@ -2,7 +2,8 @@
 
 import { useMemo, useState } from "react";
 import Image from "next/image";
-import { Camera, HelpCircle, X } from "lucide-react";
+import { Camera, X } from "lucide-react";
+import { describePersonContext, resolveDisplayTitle } from "@/lib/graph/labels";
 import type {
   AnchorRelationType,
   GenderOption,
@@ -29,7 +30,6 @@ export function QuickAddModal({
   onSuccess,
   onClose,
 }: QuickAddModalProps) {
-  const [isUnknownName, setIsUnknownName] = useState(false);
   const [displayName, setDisplayName] = useState("");
   const [birthDate, setBirthDate] = useState("");
   const [birthYear, setBirthYear] = useState("");
@@ -70,13 +70,20 @@ export function QuickAddModal({
     [graph.unions, anchorPerson.id]
   );
 
+  const anchorContext = useMemo(
+    () => describePersonContext(graph, anchorPerson).fullContext,
+    [graph, anchorPerson]
+  );
+
   if (!open) return null;
 
+  const anchorTitle = resolveDisplayTitle(graph, anchorPerson);
+
   const titleByRelation: Record<AnchorRelationType, string> = {
-    child_of_anchor: `Add Child of ${anchorPerson.displayName}`,
-    spouse_of_anchor: `Add Spouse / Partner of ${anchorPerson.displayName}`,
-    parent_of_anchor: `Add Parent of ${anchorPerson.displayName}`,
-    sibling_of_anchor: `Add Sibling of ${anchorPerson.displayName}`,
+    child_of_anchor: `Add Child of ${anchorTitle}`,
+    spouse_of_anchor: `Add Spouse / Partner of ${anchorTitle}`,
+    parent_of_anchor: `Add Parent of ${anchorTitle}`,
+    sibling_of_anchor: `Add Sibling of ${anchorTitle}`,
   };
 
   async function handlePhoto(file: File) {
@@ -103,10 +110,6 @@ export function QuickAddModal({
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
-    if (!isUnknownName && !displayName.trim()) {
-      setError("Enter a name or check 'Name unknown (empty leaf)'.");
-      return;
-    }
 
     const parsedYear = birthYear.trim()
       ? Number(birthYear.trim())
@@ -136,8 +139,8 @@ export function QuickAddModal({
             relation === "child_of_anchor" && targetUnionId
               ? targetUnionId
               : null,
-          displayName: isUnknownName ? "" : displayName.trim(),
-          isUnknownName,
+          displayName: displayName.trim(),
+          isUnknownName: displayName.trim().length === 0,
           birthYear: parsedYear,
           birthDate: birthDate.trim() || null,
           gender,
@@ -163,10 +166,17 @@ export function QuickAddModal({
         onSubmit={handleSubmit}
         className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-5 shadow-2xl sm:rounded-3xl sm:p-6"
       >
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="text-base font-bold text-slate-900">
-            {titleByRelation[relation]}
-          </h2>
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <h2 className="text-base font-bold text-slate-900">
+              {titleByRelation[relation]}
+            </h2>
+            {anchorContext && (
+              <p className="mt-0.5 text-xs font-medium text-teal-800">
+                {anchorContext}
+              </p>
+            )}
+          </div>
           <button
             type="button"
             onClick={onClose}
@@ -178,24 +188,10 @@ export function QuickAddModal({
         </div>
 
         <div className="mt-4 space-y-3.5">
-          {/* Empty / Unknown Leaf Toggle */}
-          <label className="flex cursor-pointer items-start gap-2.5 rounded-2xl border border-amber-200 bg-amber-50/70 p-3 text-xs text-amber-950">
-            <input
-              type="checkbox"
-              checked={isUnknownName}
-              onChange={(e) => setIsUnknownName(e.target.checked)}
-              className="mt-0.5 h-4 w-4 rounded accent-amber-700"
-            />
-            <span>
-              <strong className="flex items-center gap-1 font-semibold">
-                <HelpCircle className="h-3.5 w-3.5 text-amber-700" />
-                Name unknown (add as empty placeholder leaf)
-              </strong>
-              <span className="mt-0.5 block text-[11px] text-amber-800">
-                Creates an empty node you can attach other relatives to now and name later.
-              </span>
-            </span>
-          </label>
+          <p className="rounded-xl bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
+            All fields are optional — leave everything blank to create an unnamed node labeled automatically by its family link (e.g.{" "}
+            <strong>Child of {anchorTitle}</strong>).
+          </p>
 
           {/* Sibling: Same Parents vs Half-Sibling selector */}
           {relation === "sibling_of_anchor" && anchorParents.length >= 2 && (
@@ -209,11 +205,11 @@ export function QuickAddModal({
                 className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-800"
               >
                 <option value="">
-                  Same parents ({anchorParents.map((p) => p.displayName).join(" & ")}) — Full Sibling
+                  Same parents ({anchorParents.map((p) => resolveDisplayTitle(graph, p)).join(" & ")}) — Full Sibling
                 </option>
                 {anchorParents.map((parent) => (
                   <option key={parent.id} value={parent.id}>
-                    Only {parent.displayName}&apos;s side (
+                    Only {resolveDisplayTitle(graph, parent)}&apos;s side (
                     {parent.gender === "female"
                       ? "Mom's side"
                       : parent.gender === "male"
@@ -240,12 +236,15 @@ export function QuickAddModal({
                 {anchorUnions.map((u) => {
                   const otherNames = u.partnerIds
                     .filter((id) => id !== anchorPerson.id)
-                    .map((id) => personMap.get(id)?.displayName ?? "Partner");
+                    .map((id) => {
+                      const p = personMap.get(id);
+                      return p ? resolveDisplayTitle(graph, p) : "Partner";
+                    });
                   return (
                     <option key={u.id} value={u.id}>
                       {otherNames.length > 0
                         ? `With ${otherNames.join(" & ")}`
-                        : `Current single-parent branch (${anchorPerson.displayName})`}
+                        : `Current single-parent branch (${anchorTitle})`}
                     </option>
                   );
                 })}
@@ -256,53 +255,49 @@ export function QuickAddModal({
             </div>
           )}
 
-          {/* Photo upload */}
-          {!isUnknownName && (
-            <div className="flex items-center gap-3">
-              {photoUrl ? (
-                <Image
-                  src={photoUrl}
-                  alt="Preview"
-                  width={48}
-                  height={48}
-                  unoptimized
-                  className="h-12 w-12 rounded-full object-cover ring-2 ring-teal-500/30"
-                />
-              ) : (
-                <div className="flex h-12 w-12 items-center justify-center rounded-full bg-slate-100 text-slate-400">
-                  <Camera className="h-5 w-5" />
-                </div>
-              )}
-              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100">
-                <Camera className="h-3.5 w-3.5" />
-                {uploading ? "Uploading..." : photoUrl ? "Change Photo" : "Upload Photo"}
-                <input
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp"
-                  className="hidden"
-                  onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    if (file) handlePhoto(file);
-                  }}
-                />
-              </label>
-            </div>
-          )}
-
-          {!isUnknownName && (
-            <div>
-              <label className="block text-xs font-semibold text-slate-700">
-                Full Name *
-              </label>
-              <input
-                type="text"
-                value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
-                placeholder="e.g. Tariq Khan"
-                className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-teal-600"
+          {/* Photo upload (always optional) */}
+          <div className="flex items-center gap-3">
+            {photoUrl ? (
+              <Image
+                src={photoUrl}
+                alt="Preview"
+                width={48}
+                height={48}
+                unoptimized
+                className="h-12 w-12 rounded-full object-cover ring-2 ring-teal-500/30"
               />
-            </div>
-          )}
+            ) : (
+              <div className="flex h-12 w-12 items-center justify-center rounded-full bg-slate-100 text-slate-400">
+                <Camera className="h-5 w-5" />
+              </div>
+            )}
+            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100">
+              <Camera className="h-3.5 w-3.5" />
+              {uploading ? "Uploading..." : photoUrl ? "Change Photo" : "Upload Photo"}
+              <input
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) handlePhoto(file);
+                }}
+              />
+            </label>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700">
+              Full Name (optional)
+            </label>
+            <input
+              type="text"
+              value={displayName}
+              onChange={(e) => setDisplayName(e.target.value)}
+              placeholder="Leave blank for auto relation label (e.g. Son of ...)"
+              className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-teal-600"
+            />
+          </div>
 
           <div className="grid grid-cols-3 gap-2">
             <div>

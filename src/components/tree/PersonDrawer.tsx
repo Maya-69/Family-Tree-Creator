@@ -13,8 +13,16 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { computeKinship } from "@/lib/graph/kinship";
+import { computeKinship, computeLineageBuckets } from "@/lib/graph/kinship";
 import { translateKinship, type KinshipLanguage } from "@/lib/graph/kinship-i18n";
+import {
+  describePersonContext,
+  formatPersonOptionLabel,
+  getDuplicateNameSet,
+  isUnnamedNode,
+  resolveDisplayTitle,
+} from "@/lib/graph/labels";
+import { normalizeName } from "@/lib/graph/matcher";
 import type {
   AnchorRelationType,
   GenderOption,
@@ -78,7 +86,7 @@ export function PersonDrawer({
 
   const [editing, setEditing] = useState(false);
   const [editName, setEditName] = useState(
-    person?.isPlaceholder ? "" : person?.displayName ?? ""
+    person && isUnnamedNode(person) ? "" : person?.displayName ?? ""
   );
   const [editBirthDate, setEditBirthDate] = useState(person?.birthDate ?? "");
   const [editBirthYear, setEditBirthYear] = useState(
@@ -96,6 +104,19 @@ export function PersonDrawer({
 
   const personMap = new Map(graph.persons.map((p) => [p.id, p]));
   const kinship = meId ? computeKinship(graph, meId, person.id) : null;
+  const duplicateNames = getDuplicateNameSet(graph.persons);
+  const focalAnchor = meId ?? graph.rootPersonId;
+  const lineageBuckets = focalAnchor
+    ? computeLineageBuckets(graph, focalAnchor)
+    : undefined;
+  const personContext = describePersonContext(
+    graph,
+    person,
+    meId,
+    lineageBuckets
+  );
+  const personTitle = resolveDisplayTitle(graph, person, kinshipLang);
+  const blankNode = isUnnamedNode(person);
 
   const parents: PersonNode[] = [];
   const partners: PersonNode[] = [];
@@ -122,7 +143,8 @@ export function PersonDrawer({
   }
 
   const canEditThisNode =
-    role === "admin" || (role === "contributor" && Boolean(person.isPlaceholder));
+    role === "admin" ||
+    (role === "contributor" && (Boolean(person.isPlaceholder) || blankNode));
 
   async function handleAdminBridge() {
     if (!person || !linkTargetId || !onLinkPerson) return;
@@ -141,10 +163,6 @@ export function PersonDrawer({
   async function handleSaveEdit(e: React.FormEvent) {
     e.preventDefault();
     if (!person || !onUpdatePerson) return;
-    if (!editName.trim()) {
-      setEditError("Name cannot be empty.");
-      return;
-    }
     const yr = editBirthYear.trim()
       ? Number(editBirthYear.trim())
       : editBirthDate && /^\d{4}/.test(editBirthDate)
@@ -178,7 +196,7 @@ export function PersonDrawer({
           {person.photoUrl ? (
             <Image
               src={person.photoUrl}
-              alt={person.displayName}
+              alt={personTitle}
               width={56}
               height={56}
               unoptimized
@@ -186,13 +204,21 @@ export function PersonDrawer({
             />
           ) : (
             <div className="flex h-14 w-14 items-center justify-center rounded-full bg-teal-700 text-lg font-bold text-white">
-              {person.displayName.slice(0, 2).toUpperCase()}
+              {blankNode ? "?" : personTitle.slice(0, 2).toUpperCase()}
             </div>
           )}
           <div>
             <h2 className="text-lg font-bold text-slate-900">
-              {person.displayName}
+              {personTitle}
             </h2>
+            {!blankNode && personContext.relationText && (
+              <p className="text-xs font-medium text-teal-800">
+                {personContext.relationText}
+                {personContext.lineageSideLabel
+                  ? ` · ${personContext.lineageSideLabel}`
+                  : ""}
+              </p>
+            )}
             <p className="text-xs text-slate-500">
               {person.birthDate
                 ? `Born ${person.birthDate}`
@@ -235,7 +261,7 @@ export function PersonDrawer({
             className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
           >
             <Edit3 className="h-3.5 w-3.5" />
-            {person.isPlaceholder ? "Fill Name" : "Edit Info"}
+            {blankNode ? "Fill Name" : "Edit Info"}
           </button>
         )}
       </div>
@@ -250,7 +276,7 @@ export function PersonDrawer({
             type="text"
             value={editName}
             onChange={(e) => setEditName(e.target.value)}
-            placeholder="Full name *"
+            placeholder="Full name (optional — leave blank for auto label)"
             className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium outline-none focus:border-teal-600"
           />
           <div className="grid grid-cols-3 gap-1.5">
@@ -408,21 +434,27 @@ export function PersonDrawer({
                 </p>
               )}
               <div className="mt-2 flex flex-wrap items-center gap-1 text-xs text-teal-800">
-                {kinship.path.map((step, idx) => (
-                  <span
-                    key={`${step.personId}-${idx}`}
-                    className="inline-flex items-center gap-1"
-                  >
-                    {idx > 0 && <ArrowRight className="h-3 w-3 text-teal-500" />}
-                    <button
-                      type="button"
-                      onClick={() => onSelectPerson(step.personId)}
-                      className="rounded bg-white/80 px-1.5 py-0.5 font-medium hover:bg-white"
+                {kinship.path.map((step, idx) => {
+                  const stepPerson = personMap.get(step.personId);
+                  const stepTitle = stepPerson
+                    ? resolveDisplayTitle(graph, stepPerson, kinshipLang)
+                    : step.displayName || "Relative";
+                  return (
+                    <span
+                      key={`${step.personId}-${idx}`}
+                      className="inline-flex items-center gap-1"
                     >
-                      {step.displayName}
-                    </button>
-                  </span>
-                ))}
+                      {idx > 0 && <ArrowRight className="h-3 w-3 text-teal-500" />}
+                      <button
+                        type="button"
+                        onClick={() => onSelectPerson(step.personId)}
+                        className="rounded bg-white/80 px-1.5 py-0.5 font-medium hover:bg-white"
+                      >
+                        {stepTitle}
+                      </button>
+                    </span>
+                  );
+                })}
               </div>
             </>
           ) : (
@@ -444,16 +476,22 @@ export function PersonDrawer({
         <RelationGroup
           title="Parents"
           items={parents}
+          graph={graph}
+          duplicateNames={duplicateNames}
           onSelect={onSelectPerson}
         />
         <RelationGroup
           title="Spouse / Partner"
           items={partners}
+          graph={graph}
+          duplicateNames={duplicateNames}
           onSelect={onSelectPerson}
         />
         <RelationGroup
           title="Children"
           items={children}
+          graph={graph}
+          duplicateNames={duplicateNames}
           onSelect={onSelectPerson}
         />
       </div>
@@ -474,16 +512,16 @@ export function PersonDrawer({
               className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-800"
             >
               <option value="child_of_anchor">
-                {person.displayName} is Child of...
+                {personTitle} is Child of...
               </option>
               <option value="parent_of_anchor">
-                {person.displayName} is Parent of...
+                {personTitle} is Parent of...
               </option>
               <option value="sibling_of_anchor">
-                {person.displayName} is Sibling of...
+                {personTitle} is Sibling of...
               </option>
               <option value="spouse_of_anchor">
-                {person.displayName} is Spouse/Partner of...
+                {personTitle} is Spouse/Partner of...
               </option>
             </select>
 
@@ -497,7 +535,7 @@ export function PersonDrawer({
                 .filter((p) => p.id !== person.id)
                 .map((p) => (
                   <option key={p.id} value={p.id}>
-                    {p.displayName} {p.birthYear ? `(${p.birthYear})` : ""}
+                    {formatPersonOptionLabel(graph, p, meId, lineageBuckets)}
                   </option>
                 ))}
             </select>
@@ -530,12 +568,12 @@ export function PersonDrawer({
               className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-white px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50"
             >
               <Trash2 className="h-3.5 w-3.5" />
-              Delete {person.displayName}
+              Delete {personTitle}
             </button>
           ) : (
             <div className="space-y-2">
               <p className="text-xs font-semibold text-rose-900">
-                Remove {person.displayName} from this tree?
+                Remove {personTitle} from this tree?
               </p>
               {deleteError && (
                 <p className="text-xs text-rose-700">{deleteError}</p>
@@ -582,10 +620,14 @@ export function PersonDrawer({
 function RelationGroup({
   title,
   items,
+  graph,
+  duplicateNames,
   onSelect,
 }: {
   title: string;
   items: PersonNode[];
+  graph: GraphState;
+  duplicateNames: Set<string>;
   onSelect: (id: string) => void;
 }) {
   if (items.length === 0) return null;
@@ -596,16 +638,27 @@ function RelationGroup({
         {title}
       </h3>
       <div className="mt-1.5 flex flex-wrap gap-1.5">
-        {items.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            onClick={() => onSelect(item.id)}
-            className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-800 hover:border-teal-400 hover:bg-teal-50"
-          >
-            {item.displayName}
-          </button>
-        ))}
+        {items.map((item) => {
+          const itemTitle = resolveDisplayTitle(graph, item);
+          const isDup =
+            !isUnnamedNode(item) &&
+            duplicateNames.has(normalizeName(item.displayName));
+          const hint = isDup
+            ? describePersonContext(graph, item).birthText ||
+              describePersonContext(graph, item).relationText
+            : null;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => onSelect(item.id)}
+              className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-800 hover:border-teal-400 hover:bg-teal-50"
+            >
+              {itemTitle}
+              {hint ? ` (${hint})` : ""}
+            </button>
+          );
+        })}
       </div>
     </div>
   );
