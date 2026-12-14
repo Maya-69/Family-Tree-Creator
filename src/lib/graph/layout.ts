@@ -7,6 +7,21 @@ import {
   resolveDisplayTitle,
 } from "./labels";
 import { normalizeName } from "./matcher";
+import {
+  assignTileGrid,
+  CARD_HEIGHT,
+  CARD_WIDTH,
+  TILE_HEIGHT,
+  TILE_WIDTH,
+  tileToPersonPos,
+  UNION_HUB_SIZE,
+} from "./tile-grid";
+import {
+  buildCardObstacles,
+  routePartnerEdge,
+  routeUnionToChildEdge,
+  type Waypoint,
+} from "./tile-router";
 import type { GraphState, PersonNode, UnionNode } from "./types";
 
 const BRANCH_PALETTE = [
@@ -20,12 +35,10 @@ const BRANCH_PALETTE = [
   "#c2410c", // terracotta
 ];
 
-export const PERSON_CARD_WIDTH = 196;
-export const PERSON_CARD_HEIGHT = 88;
-export const UNION_NODE_SIZE = 18;
-const SPOUSE_GAP = 54;
-const SIBLING_GAP = 42;
-const GENERATION_ROW_HEIGHT = 188;
+export const PERSON_CARD_WIDTH = CARD_WIDTH;
+export const PERSON_CARD_HEIGHT = CARD_HEIGHT;
+export const UNION_NODE_SIZE = UNION_HUB_SIZE;
+export { TILE_HEIGHT, TILE_WIDTH };
 
 export interface PersonFlowData extends Record<string, unknown> {
   person: PersonNode;
@@ -245,14 +258,6 @@ function assignBranchColors(
   return colorByPerson;
 }
 
-interface HouseholdBlock {
-  id: string;
-  gen: number;
-  personIds: string[]; // ordered left-to-right on the row
-  unions: UnionNode[]; // marriage unions connecting adjacent partners in personIds
-  width: number;
-}
-
 export interface LayoutOptions {
   personIdsFilter?: Set<string>;
   meId?: string | null;
@@ -260,14 +265,21 @@ export interface LayoutOptions {
   dimmedIds?: Set<string>;
   kinshipLabels?: Map<string, string>;
   kinshipLang?: KinshipLanguage;
+  /** When true (default), separate horizontal union tracks so parent wires don't overlap. */
+  separateLines?: boolean;
+  sidePriority?: Map<string, number>;
+  comparePartners?: (aId: string, bId: string) => number;
+  customColors?: Map<string, string>;
+  nodePositionOverrides?: Record<string, { x: number; y: number }>;
+  edgeWaypointOverrides?: Record<string, Waypoint[]>;
 }
 
 /**
- * Deterministic top-to-bottom family tree layout:
- * - Generations occupy strict horizontal tiers (y = gen * GENERATION_ROW_HEIGHT).
- * - Spouses sit side-by-side connected by a horizontal marriage bar (`--●--`).
- * - Children sit directly beneath their parents' union node, centered under the couple.
- * - Collision sweep guarantees zero overlapping cards in every generation.
+ * Game-style 2D Tile Grid layout with obstacle-avoiding corridor routing:
+ * - Each node owns an exclusive integer tile `(col, row)` with guaranteed corridor gutters.
+ * - Expanding horizontally (siblings/spouses) or vertically (children/grandparents)
+ *   elastically shifts neighboring subtrees so cards never collide.
+ * - Orthogonal wires travel strictly through inter-tile gutters around occupied boxes.
  */
 export async function buildTreeLayout(
   graph: GraphState,
@@ -289,278 +301,79 @@ export async function buildTreeLayout(
     .filter((u) => u.partnerIds.length > 0 || u.childIds.length > 0);
 
   const generations = assignGenerations(persons, unions);
-  const colors = assignBranchColors(persons, unions, generations);
+  const colors =
+    options.customColors ?? assignBranchColors(persons, unions, generations);
   const duplicateNames = getDuplicateNameSet(graph.persons);
 
-  const hasParents = new Set<string>();
-  for (const u of unions) {
-    if (u.partnerIds.length > 0) {
-      for (const cId of u.childIds) hasParents.add(cId);
-    }
-  }
+  const { grid } = assignTileGrid(persons, unions, generations, {
+    sidePriority: options.sidePriority,
+    comparePartners: options.comparePartners,
+  });
 
-  // Group persons in the same generation who share a union into horizontal HouseholdBlocks
-  const personToBlockId = new Map<string, string>();
-  const blocks = new Map<string, HouseholdBlock>();
-
-  // Build adjacency of partner pairs within the same generation
-  const partnerAdj = new Map<string, Set<string>>();
-  for (const p of persons) partnerAdj.set(p.id, new Set());
-  for (const u of unions) {
-    if (u.partnerIds.length >= 2) {
-      for (let i = 0; i < u.partnerIds.length; i++) {
-        for (let j = i + 1; j < u.partnerIds.length; j++) {
-          partnerAdj.get(u.partnerIds[i])?.add(u.partnerIds[j]);
-          partnerAdj.get(u.partnerIds[j])?.add(u.partnerIds[i]);
-        }
-      }
-    }
-  }
-
-  const visited = new Set<string>();
-  for (const p of persons) {
-    if (visited.has(p.id)) continue;
-    const component: string[] = [];
-    const queue = [p.id];
-    while (queue.length > 0) {
-      const curr = queue.shift()!;
-      if (visited.has(curr)) continue;
-      visited.add(curr);
-      component.push(curr);
-      for (const peer of partnerAdj.get(curr) ?? []) {
-        if (!visited.has(peer)) queue.push(peer);
-      }
-    }
-
-    // Order couple/remarriage members cleanly: if a hub person has >=2 partners, place hub in the center
-    if (component.length >= 3) {
-      const hub = component.reduce((best, id) =>
-        (partnerAdj.get(id)?.size ?? 0) > (partnerAdj.get(best)?.size ?? 0)
-          ? id
-          : best
-      );
-      const others = component.filter((id) => id !== hub).sort((a, b) => {
-        const ya = personById.get(a)?.birthYear ?? 9999;
-        const yb = personById.get(b)?.birthYear ?? 9999;
-        return ya !== yb
-          ? ya - yb
-          : (personById.get(a)?.displayName ?? "").localeCompare(
-              personById.get(b)?.displayName ?? ""
-            );
-      });
-      const leftHalf = others.slice(0, Math.ceil(others.length / 2));
-      const rightHalf = others.slice(Math.ceil(others.length / 2));
-      component.splice(0, component.length, ...leftHalf, hub, ...rightHalf);
-    } else {
-      component.sort((a, b) => {
-        const aBlood = hasParents.has(a) ? 0 : 1;
-        const bBlood = hasParents.has(b) ? 0 : 1;
-        if (aBlood !== bBlood) return aBlood - bBlood;
-        const ya = personById.get(a)?.birthYear ?? 9999;
-        const yb = personById.get(b)?.birthYear ?? 9999;
-        if (ya !== yb) return ya - yb;
-        return (personById.get(a)?.displayName ?? "").localeCompare(
-          personById.get(b)?.displayName ?? ""
-        );
-      });
-    }
-
-    const blockId = `blk_${component[0]}`;
-    const gen = generations.get(component[0]) ?? 0;
-    const blockUnions = unions.filter((u) =>
-      u.partnerIds.some((pid) => component.includes(pid))
-    );
-    const width =
-      component.length * PERSON_CARD_WIDTH +
-      Math.max(0, component.length - 1) * SPOUSE_GAP;
-
-    for (const pid of component) personToBlockId.set(pid, blockId);
-    blocks.set(blockId, {
-      id: blockId,
-      gen,
-      personIds: component,
-      unions: blockUnions,
-      width,
-    });
-  }
-
-  // Build parentBlock -> childBlocks DAG edges
-  const childBlocksOfBlock = new Map<string, string[]>();
-  const parentBlocksOfBlock = new Map<string, string[]>();
-  for (const bId of blocks.keys()) {
-    childBlocksOfBlock.set(bId, []);
-    parentBlocksOfBlock.set(bId, []);
-  }
-
-  for (const u of unions) {
-    const pBlockId = u.partnerIds[0] ? personToBlockId.get(u.partnerIds[0]) : undefined;
-    if (!pBlockId) continue;
-    for (const cId of u.childIds) {
-      const cBlockId = personToBlockId.get(cId);
-      if (!cBlockId || cBlockId === pBlockId) continue;
-      const cList: string[] = childBlocksOfBlock.get(pBlockId) ?? [];
-      if (!cList.includes(cBlockId)) cList.push(cBlockId);
-      const pList: string[] = parentBlocksOfBlock.get(cBlockId) ?? [];
-      if (!pList.includes(pBlockId)) pList.push(pBlockId);
-    }
-  }
-
-  // Compute subtree widths recursively (memoized, cycle-safe)
-  const subtreeWidth = new Map<string, number>();
-  const computing = new Set<string>();
-
-  function getSubtreeWidth(blockId: string): number {
-    if (subtreeWidth.has(blockId)) return subtreeWidth.get(blockId)!;
-    const blk = blocks.get(blockId)!;
-    if (computing.has(blockId)) return blk.width;
-    computing.add(blockId);
-
-    const children = childBlocksOfBlock.get(blockId) ?? [];
-    if (children.length === 0) {
-      subtreeWidth.set(blockId, blk.width);
-      computing.delete(blockId);
-      return blk.width;
-    }
-
-    const totalChildrenWidth =
-      children.reduce((acc, cId) => acc + getSubtreeWidth(cId), 0) +
-      Math.max(0, children.length - 1) * SIBLING_GAP;
-
-    const result = Math.max(blk.width, totalChildrenWidth);
-    subtreeWidth.set(blockId, result);
-    computing.delete(blockId);
-    return result;
-  }
-
-  for (const bId of blocks.keys()) {
-    getSubtreeWidth(bId);
-  }
-
-  // Place tree recursively top-down starting from root blocks
-  const blockX = new Map<string, number>();
-  const placedBlocks = new Set<string>();
-
-  const rootBlocks = Array.from(blocks.values())
-    .filter((b) => (parentBlocksOfBlock.get(b.id)?.length ?? 0) === 0)
-    .sort((a, b) => a.gen - b.gen || a.id.localeCompare(b.id));
-
-  function placeSubtree(blockId: string, leftX: number): void {
-    if (placedBlocks.has(blockId)) return;
-    placedBlocks.add(blockId);
-
-    const blk = blocks.get(blockId)!;
-    const subW = subtreeWidth.get(blockId) ?? blk.width;
-    const unplacedChildren = (childBlocksOfBlock.get(blockId) ?? []).filter(
-      (cId) => !placedBlocks.has(cId)
-    );
-
-    if (unplacedChildren.length === 0) {
-      blockX.set(blockId, leftX + (subW - blk.width) / 2);
-      return;
-    }
-
-    const childrenTotalW =
-      unplacedChildren.reduce((acc, cId) => acc + (subtreeWidth.get(cId) ?? 0), 0) +
-      Math.max(0, unplacedChildren.length - 1) * SIBLING_GAP;
-
-    let cursorX = leftX + Math.max(0, (subW - childrenTotalW) / 2);
-    const childCenters: number[] = [];
-
-    for (const cId of unplacedChildren) {
-      const cw = subtreeWidth.get(cId) ?? blocks.get(cId)!.width;
-      placeSubtree(cId, cursorX);
-      const cx = blockX.get(cId) ?? cursorX;
-      childCenters.push(cx + blocks.get(cId)!.width / 2);
-      cursorX += cw + SIBLING_GAP;
-    }
-
-    const minCenter = Math.min(...childCenters);
-    const maxCenter = Math.max(...childCenters);
-    const center = (minCenter + maxCenter) / 2;
-    blockX.set(blockId, center - blk.width / 2);
-  }
-
-  let rootCursor = 0;
-  for (const rb of rootBlocks) {
-    if (placedBlocks.has(rb.id)) continue;
-    const sw = subtreeWidth.get(rb.id) ?? rb.width;
-    placeSubtree(rb.id, rootCursor);
-    rootCursor += sw + SIBLING_GAP * 1.5;
-  }
-
-  // Place any remaining unplaced blocks (e.g. sibling-only unknown unions)
-  for (const blk of blocks.values()) {
-    if (!placedBlocks.has(blk.id)) {
-      placeSubtree(blk.id, rootCursor);
-      rootCursor += (subtreeWidth.get(blk.id) ?? blk.width) + SIBLING_GAP;
-    }
-  }
-
-  // Per-generation overlap resolution sweep (guarantees zero horizontal collisions)
-  const blocksByGen = new Map<number, HouseholdBlock[]>();
-  for (const blk of blocks.values()) {
-    const arr = blocksByGen.get(blk.gen) ?? [];
-    arr.push(blk);
-    blocksByGen.set(blk.gen, arr);
-  }
-
-  for (const rowBlocks of blocksByGen.values()) {
-    rowBlocks.sort((a, b) => (blockX.get(a.id) ?? 0) - (blockX.get(b.id) ?? 0));
-    let minAllowedX = -Infinity;
-    for (const blk of rowBlocks) {
-      const desired = blockX.get(blk.id) ?? 0;
-      const actual = Math.max(desired, minAllowedX);
-      blockX.set(blk.id, actual);
-      minAllowedX = actual + blk.width + SIBLING_GAP;
-    }
-  }
-
-  // Emit positioned PersonNodes, UnionNodes, and clean orthogonal Edges
   const flowNodes: Node<PersonFlowData | UnionFlowData | GenerationFlowData>[] = [];
   const flowEdges: Edge[] = [];
   const personPos = new Map<string, { x: number; y: number }>();
 
-  for (const blk of blocks.values()) {
-    const startX = blockX.get(blk.id) ?? 0;
-    const y = blk.gen * GENERATION_ROW_HEIGHT;
+  let minGridCol = 0;
+  let maxGridCol = 0;
 
-    blk.personIds.forEach((pId, idx) => {
-      const x = startX + idx * (PERSON_CARD_WIDTH + SPOUSE_GAP);
-      personPos.set(pId, { x, y });
+  for (const entry of grid.allEntries()) {
+    minGridCol = Math.min(minGridCol, entry.col);
+    maxGridCol = Math.max(maxGridCol, entry.col);
 
-      const person = personById.get(pId)!;
-      const isUnnamed = isUnnamedNode(person);
-      const resolvedName = resolveDisplayTitle(
-        graph,
+    const basePos = tileToPersonPos(entry.col, entry.row);
+    const override = options.nodePositionOverrides?.[entry.personId];
+    const pos = override ?? basePos;
+    personPos.set(entry.personId, pos);
+
+    const person = personById.get(entry.personId)!;
+    const isUnnamed = isUnnamedNode(person);
+    const resolvedName = resolveDisplayTitle(
+      graph,
+      person,
+      options.kinshipLang ?? "en"
+    );
+    const isDuplicateName =
+      !isUnnamed && duplicateNames.has(normalizeName(person.displayName));
+    const duplicateHint = isDuplicateName
+      ? describePrimaryRelation(graph, person)
+      : null;
+
+    flowNodes.push({
+      id: person.id,
+      type: "personNode",
+      position: pos,
+      data: {
         person,
-        options.kinshipLang ?? "en"
-      );
-      const isDuplicateName =
-        !isUnnamed && duplicateNames.has(normalizeName(person.displayName));
-      const duplicateHint = isDuplicateName
-        ? describePrimaryRelation(graph, person)
-        : null;
-      flowNodes.push({
-        id: person.id,
-        type: "personNode",
-        position: { x, y },
-        data: {
-          person,
-          resolvedName,
-          isUnnamed,
-          branchColor: colors.get(person.id) ?? BRANCH_PALETTE[0],
-          generation: blk.gen,
-          isMe: options.meId === person.id,
-          isHighlighted: options.highlightedId === person.id,
-          isDimmed: options.dimmedIds ? options.dimmedIds.has(person.id) : false,
-          kinshipBadge: options.kinshipLabels?.get(person.id) ?? null,
-          duplicateHint,
-        },
-      });
+        resolvedName,
+        isUnnamed,
+        branchColor: colors.get(person.id) ?? BRANCH_PALETTE[0],
+        generation: entry.row,
+        isMe: options.meId === person.id,
+        isHighlighted: options.highlightedId === person.id,
+        isDimmed: options.dimmedIds ? options.dimmedIds.has(person.id) : false,
+        kinshipBadge: options.kinshipLabels?.get(person.id) ?? null,
+        duplicateHint,
+      },
     });
   }
 
-  // Place UnionNodes cleanly between partners (horizontal bar) or under solo parent
+  const obstacles = buildCardObstacles(personPos);
+  const verticalUsage = new Map<number, number>();
+  const rowLaneCount = new Map<number, number>();
+  const separateLines = options.separateLines ?? true;
+  let partnerLaneCounter = 0;
+
+  // Compute UnionNode positions first, then route partner & child wires cleanly around cards
+  const unionLayouts: Array<{
+    union: UnionNode;
+    pos: { x: number; y: number };
+    row: number;
+    color: string;
+    partnerSide?: { leftPerson: string; rightPerson: string };
+    soloParentId?: string;
+  }> = [];
+
   for (const u of unions) {
     const primaryPartner = u.partnerIds[0];
     const unionColor =
@@ -568,6 +381,7 @@ export async function buildTreeLayout(
 
     let ux = 0;
     let uy = 0;
+    let row = 0;
 
     if (u.partnerIds.length >= 2) {
       const p1 = u.partnerIds[0];
@@ -580,51 +394,57 @@ export async function buildTreeLayout(
         const rightPerson = pos1.x <= pos2.x ? p2 : p1;
         const leftPos = personPos.get(leftPerson)!;
         const rightPos = personPos.get(rightPerson)!;
+        row =
+          grid.getCoord(leftPerson)?.row ??
+          generations.get(leftPerson) ??
+          0;
 
-        ux =
-          (leftPos.x + PERSON_CARD_WIDTH + rightPos.x) / 2 -
+        const leftCoord = grid.getCoord(leftPerson);
+        const rightCoord = grid.getCoord(rightPerson);
+        const adjacentTiles =
+          leftCoord &&
+          rightCoord &&
+          leftCoord.row === rightCoord.row &&
+          rightCoord.col - leftCoord.col === 1;
+
+        if (adjacentTiles) {
+          ux =
+            (leftPos.x + PERSON_CARD_WIDTH + rightPos.x) / 2 -
+            UNION_NODE_SIZE / 2;
+        } else {
+          // Place hub cleanly in the corridor right beside the right-side partner card
+          ux = rightPos.x - 26 - UNION_NODE_SIZE / 2;
+        }
+        uy =
+          Math.min(leftPos.y, rightPos.y) +
+          PERSON_CARD_HEIGHT / 2 -
           UNION_NODE_SIZE / 2;
-        uy = leftPos.y + PERSON_CARD_HEIGHT / 2 - UNION_NODE_SIZE / 2;
 
-        flowEdges.push({
-          id: `e_${leftPerson}_${u.id}`,
-          source: leftPerson,
-          sourceHandle: "right",
-          target: u.id,
-          targetHandle: "left",
-          type: "straight",
-          style: { stroke: unionColor, strokeWidth: 2.5 },
-        });
-
-        flowEdges.push({
-          id: `e_${rightPerson}_${u.id}`,
-          source: rightPerson,
-          sourceHandle: "left",
-          target: u.id,
-          targetHandle: "right",
-          type: "straight",
-          style: { stroke: unionColor, strokeWidth: 2.5 },
+        unionLayouts.push({
+          union: u,
+          pos: { x: ux, y: uy },
+          row,
+          color: unionColor,
+          partnerSide: { leftPerson, rightPerson },
         });
       }
     } else if (u.partnerIds.length === 1) {
       const p1 = u.partnerIds[0];
       const pos1 = personPos.get(p1);
       if (pos1) {
+        row = grid.getCoord(p1)?.row ?? generations.get(p1) ?? 0;
         ux = pos1.x + PERSON_CARD_WIDTH / 2 - UNION_NODE_SIZE / 2;
         uy = pos1.y + PERSON_CARD_HEIGHT + 22;
 
-        flowEdges.push({
-          id: `e_${p1}_${u.id}`,
-          source: p1,
-          sourceHandle: "bottom",
-          target: u.id,
-          targetHandle: "top",
-          type: "straight",
-          style: { stroke: unionColor, strokeWidth: 2.2 },
+        unionLayouts.push({
+          union: u,
+          pos: { x: ux, y: uy },
+          row,
+          color: unionColor,
+          soloParentId: p1,
         });
       }
     } else if (u.childIds.length > 0) {
-      // Unknown-parent sibling union: place centered just above children
       const childPositions = u.childIds
         .map((cid) => personPos.get(cid))
         .filter((pos): pos is { x: number; y: number } => Boolean(pos));
@@ -633,30 +453,142 @@ export async function buildTreeLayout(
           childPositions.reduce((s, p) => s + p.x + PERSON_CARD_WIDTH / 2, 0) /
           childPositions.length;
         const minY = Math.min(...childPositions.map((p) => p.y));
+        const minChildRow = Math.min(
+          ...u.childIds.map(
+            (cid) => grid.getCoord(cid)?.row ?? generations.get(cid) ?? 0
+          )
+        );
+        row = Math.max(0, minChildRow - 1);
         ux = avgX - UNION_NODE_SIZE / 2;
         uy = minY - 46;
+
+        unionLayouts.push({
+          union: u,
+          pos: { x: ux, y: uy },
+          row,
+          color: unionColor,
+        });
       }
     }
+  }
+
+  for (const ul of unionLayouts) {
+    const { union: u, pos: uPos, row: unionRow, color: unionColor } = ul;
 
     flowNodes.push({
       id: u.id,
       type: "unionNode",
-      position: { x: ux, y: uy },
+      position: uPos,
       data: {
         union: u,
         branchColor: unionColor,
       },
     });
 
-    // Drop clean orthogonal parent -> child edges straight down from union bottom to child top
-    for (const cId of u.childIds) {
+    if (ul.partnerSide) {
+      const { leftPerson, rightPerson } = ul.partnerSide;
+      const leftEdgeId = `e_${leftPerson}_${u.id}`;
+      const rightEdgeId = `e_${rightPerson}_${u.id}`;
+
+      const leftWaypoints =
+        options.edgeWaypointOverrides?.[leftEdgeId] ??
+        routePartnerEdge(
+          leftPerson,
+          personPos.get(leftPerson)!,
+          uPos,
+          "right",
+          obstacles,
+          partnerLaneCounter++
+        );
+      const rightWaypoints =
+        options.edgeWaypointOverrides?.[rightEdgeId] ??
+        routePartnerEdge(
+          rightPerson,
+          personPos.get(rightPerson)!,
+          uPos,
+          "left",
+          obstacles,
+          partnerLaneCounter++
+        );
+
       flowEdges.push({
-        id: `e_${u.id}_${cId}`,
+        id: leftEdgeId,
+        source: leftPerson,
+        sourceHandle: "right",
+        target: u.id,
+        targetHandle: "left",
+        type: "tile",
+        data: { waypoints: leftWaypoints },
+        style: { stroke: unionColor, strokeWidth: 2.5 },
+      });
+
+      flowEdges.push({
+        id: rightEdgeId,
+        source: rightPerson,
+        sourceHandle: "left",
+        target: u.id,
+        targetHandle: "right",
+        type: "tile",
+        data: { waypoints: rightWaypoints },
+        style: { stroke: unionColor, strokeWidth: 2.5 },
+      });
+    } else if (ul.soloParentId) {
+      const p1 = ul.soloParentId;
+      const soloEdgeId = `e_${p1}_${u.id}`;
+      const waypoints =
+        options.edgeWaypointOverrides?.[soloEdgeId] ??
+        routePartnerEdge(
+          p1,
+          personPos.get(p1)!,
+          uPos,
+          "bottom",
+          obstacles,
+          partnerLaneCounter++
+        );
+      flowEdges.push({
+        id: soloEdgeId,
+        source: p1,
+        sourceHandle: "bottom",
+        target: u.id,
+        targetHandle: "top",
+        type: "tile",
+        data: { waypoints },
+        style: { stroke: unionColor, strokeWidth: 2.2 },
+      });
+    }
+
+    // Route parent union -> each child cleanly through empty corridors
+    const unionLane = rowLaneCount.get(unionRow) ?? 0;
+    rowLaneCount.set(unionRow, unionLane + 1);
+    for (const cId of u.childIds) {
+      const cPos = personPos.get(cId);
+      if (!cPos) continue;
+      const cRow = grid.getCoord(cId)?.row ?? generations.get(cId) ?? unionRow + 1;
+      const edgeId = `e_${u.id}_${cId}`;
+      const waypoints =
+        options.edgeWaypointOverrides?.[edgeId] ??
+        routeUnionToChildEdge(
+          uPos,
+          cId,
+          cPos,
+          unionRow,
+          cRow,
+          obstacles,
+          minGridCol,
+          maxGridCol,
+          unionLane,
+          verticalUsage,
+          separateLines
+        );
+
+      flowEdges.push({
+        id: edgeId,
         source: u.id,
         sourceHandle: "bottom",
         target: cId,
         targetHandle: "top",
-        type: "smoothstep",
+        type: "tile",
+        data: { waypoints },
         style: { stroke: colors.get(cId) ?? unionColor, strokeWidth: 2.2 },
       });
     }
@@ -687,7 +619,7 @@ export async function buildTreeLayout(
       flowNodes.push({
         id: `gen_label_${g}`,
         type: "generationNode",
-        position: { x: minX - 150, y: g * GENERATION_ROW_HEIGHT + 22 },
+        position: { x: minX - 150, y: g * TILE_HEIGHT + 70 },
         selectable: false,
         draggable: false,
         focusable: false,

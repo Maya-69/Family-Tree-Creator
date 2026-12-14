@@ -1,5 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { buildTreeLayout, PERSON_CARD_WIDTH } from "@/lib/graph/layout";
+import { connectRelation } from "@/lib/graph/components";
+import {
+  buildTreeLayout,
+  PERSON_CARD_WIDTH,
+  TILE_HEIGHT,
+  TILE_WIDTH,
+} from "@/lib/graph/layout";
+import {
+  buildCardObstacles,
+  segmentHitsBox,
+  type Waypoint,
+} from "@/lib/graph/tile-router";
 import type { GraphState } from "@/lib/graph/types";
 
 describe("buildTreeLayout", () => {
@@ -108,5 +119,131 @@ describe("buildTreeLayout", () => {
 
     // My Kid sits strictly below our level
     expect(y.get("me")!).toBeLessThan(y.get("my_kid")!);
+  });
+
+  it("elastically expands horizontally on added siblings and vertically on added grandparents without colliding wires or cards", async () => {
+    let graph: GraphState = {
+      treeId: "t3",
+      title: "Elastic Expansion",
+      rootPersonId: "dad",
+      persons: [
+        { id: "dad", treeId: "t3", displayName: "Dad", birthYear: 1968, gender: "male", bio: null, photoUrl: null, isLiving: true },
+        { id: "mom", treeId: "t3", displayName: "Mom", birthYear: 1970, gender: "female", bio: null, photoUrl: null, isLiving: true },
+        { id: "uncle", treeId: "t3", displayName: "Uncle", birthYear: 1972, gender: "male", bio: null, photoUrl: null, isLiving: true },
+        { id: "c1", treeId: "t3", displayName: "Cousin 1", birthYear: 2000, gender: "female", bio: null, photoUrl: null, isLiving: true },
+        { id: "k1", treeId: "t3", displayName: "Child 1", birthYear: 1998, gender: "male", bio: null, photoUrl: null, isLiving: true },
+      ],
+      unions: [
+        { id: "u_sibs", treeId: "t3", unionType: "unknown", startYear: null, partnerIds: [], childIds: ["dad", "uncle"] },
+        { id: "u_dm", treeId: "t3", unionType: "marriage", startYear: 1995, partnerIds: ["dad", "mom"], childIds: ["k1"] },
+        { id: "u_unc", treeId: "t3", unionType: "marriage", startYear: 1997, partnerIds: ["uncle"], childIds: ["c1"] },
+      ],
+    };
+
+    const before = await buildTreeLayout(graph);
+    const beforeDadY = before.nodes.find((n) => n.id === "dad")!.position.y;
+
+    graph = connectRelation(
+      {
+        ...graph,
+        persons: [
+          ...graph.persons,
+          { id: "k2", treeId: "t3", displayName: "Child 2", birthYear: 2001, gender: "female", bio: null, photoUrl: null, isLiving: true },
+          { id: "k3", treeId: "t3", displayName: "Child 3", birthYear: 2004, gender: "male", bio: null, photoUrl: null, isLiving: true },
+          { id: "gp", treeId: "t3", displayName: "Grandpa", birthYear: 1940, gender: "male", bio: null, photoUrl: null, isLiving: false },
+        ],
+      },
+      "k2",
+      "dad",
+      "child_of_anchor"
+    );
+    graph = connectRelation(graph, "k3", "dad", "child_of_anchor");
+    graph = connectRelation(graph, "gp", "dad", "parent_of_anchor");
+    // Multi-generation skip edge Grandpa -> Child 1 (passing row of Dad/Mom/Uncle)
+    graph.unions.push({
+      id: "u_skip",
+      treeId: "t3",
+      unionType: "unknown",
+      startYear: null,
+      partnerIds: ["gp"],
+      childIds: ["k1"],
+    });
+
+    const after = await buildTreeLayout(graph);
+    const afterDadY = after.nodes.find((n) => n.id === "dad")!.position.y;
+    const afterGpY = after.nodes.find((n) => n.id === "gp")!.position.y;
+
+    expect(afterGpY).toBeLessThan(afterDadY);
+    expect(afterDadY - beforeDadY).toBeGreaterThanOrEqual(TILE_HEIGHT);
+
+    const personNodes = after.nodes.filter((n) => n.type === "personNode");
+    const posMap = new Map(personNodes.map((n) => [n.id, n.position]));
+    const byY = new Map<number, number[]>();
+    for (const pn of personNodes) {
+      const xs = byY.get(pn.position.y) ?? [];
+      xs.push(pn.position.x);
+      byY.set(pn.position.y, xs);
+    }
+    for (const xs of byY.values()) {
+      xs.sort((a, b) => a - b);
+      for (let i = 1; i < xs.length; i++) {
+        expect(xs[i] - xs[i - 1]).toBeGreaterThanOrEqual(TILE_WIDTH);
+      }
+    }
+
+    // Strict obstacle-avoidance: NO wire segment intersects any non-endpoint card box
+    const obstacles = buildCardObstacles(posMap);
+    for (const edge of after.edges) {
+      const waypoints = (edge.data as { waypoints?: Waypoint[] } | undefined)?.waypoints;
+      expect(waypoints).toBeDefined();
+      const ignored = new Set([edge.source, edge.target]);
+      for (let i = 0; i < (waypoints?.length ?? 0) - 1; i++) {
+        for (const box of obstacles) {
+          if (ignored.has(box.id)) continue;
+          expect(segmentHitsBox(waypoints![i], waypoints![i + 1], box)).toBe(false);
+        }
+      }
+    }
+  });
+
+  it("keeps multi-root shared children compact and separates parallel parent bus lines when separateLines=true", async () => {
+    const graph: GraphState = {
+      treeId: "t4",
+      title: "Multi Root Wire Lanes",
+      rootPersonId: "dad",
+      persons: [
+        { id: "gp1", treeId: "t4", displayName: "Grandpa", birthYear: 1940, gender: "male", bio: null, photoUrl: null, isLiving: false },
+        { id: "gp2", treeId: "t4", displayName: "Grandma", birthYear: 1942, gender: "female", bio: null, photoUrl: null, isLiving: true },
+        { id: "dad", treeId: "t4", displayName: "Dad", birthYear: 1968, gender: "male", bio: null, photoUrl: null, isLiving: true },
+        { id: "uncle", treeId: "t4", displayName: "Uncle", birthYear: 1971, gender: "male", bio: null, photoUrl: null, isLiving: true },
+        { id: "half_sib", treeId: "t4", displayName: "Half Sibling", birthYear: 1976, gender: "female", bio: null, photoUrl: null, isLiving: true },
+        { id: "k1", treeId: "t4", displayName: "Child 1", birthYear: 1995, gender: "female", bio: null, photoUrl: null, isLiving: true },
+        { id: "k2", treeId: "t4", displayName: "Child 2", birthYear: 1998, gender: "male", bio: null, photoUrl: null, isLiving: true },
+      ],
+      unions: [
+        { id: "u_gp1", treeId: "t4", unionType: "marriage", startYear: 1966, partnerIds: ["gp1"], childIds: ["dad", "uncle"] },
+        { id: "u_gp2", treeId: "t4", unionType: "marriage", startYear: 1975, partnerIds: ["gp2"], childIds: ["dad", "half_sib"] },
+        { id: "u_dad", treeId: "t4", unionType: "marriage", startYear: 1994, partnerIds: ["dad"], childIds: ["k1", "k2"] },
+      ],
+    };
+
+    const sep = await buildTreeLayout(graph, { separateLines: true });
+    const halfX = sep.nodes.find((n) => n.id === "half_sib")!.position.x;
+    const uncleX = sep.nodes.find((n) => n.id === "uncle")!.position.x;
+    // Half sibling stays tightly next to Uncle instead of jumping multiple empty columns away
+    expect(Math.abs(halfX - uncleX)).toBeLessThanOrEqual(TILE_WIDTH * 2);
+
+    const gp1Bus = (sep.edges.find((e) => e.id === "e_u_gp1_dad")?.data as { waypoints?: Waypoint[] })?.waypoints;
+    const gp2Bus = (sep.edges.find((e) => e.id === "e_u_gp2_dad")?.data as { waypoints?: Waypoint[] })?.waypoints;
+    expect(gp1Bus && gp2Bus).toBeTruthy();
+    expect(gp1Bus!.length).toBeGreaterThanOrEqual(4);
+    expect(gp2Bus!.length).toBeGreaterThanOrEqual(4);
+    // Separated horizontal rail Y coordinates must be distinct
+    expect(gp1Bus![1].y).not.toBe(gp2Bus![1].y);
+
+    const compact = await buildTreeLayout(graph, { separateLines: false });
+    const c1 = (compact.edges.find((e) => e.id === "e_u_gp1_dad")?.data as { waypoints?: Waypoint[] })?.waypoints;
+    const c2 = (compact.edges.find((e) => e.id === "e_u_gp2_dad")?.data as { waypoints?: Waypoint[] })?.waypoints;
+    expect(c1![1].y).toBe(c2![1].y);
   });
 });

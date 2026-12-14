@@ -52,12 +52,17 @@ import { PersonNode } from "./PersonNode";
 import { QuickAddModal } from "./QuickAddModal";
 import { ReviewQueueModal } from "./ReviewQueueModal";
 import { ShareModal } from "./ShareModal";
+import { TileEdge } from "./TileEdge";
 import { UnionNode } from "./UnionNode";
 
 const nodeTypes = {
   personNode: PersonNode,
   unionNode: UnionNode,
   generationNode: GenerationNode,
+};
+
+const edgeTypes = {
+  tile: TileEdge,
 };
 
 interface TreeCanvasInnerProps {
@@ -74,6 +79,7 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
   const [selectedPersonId, setSelectedPersonId] = useState<string | null>(null);
   const [meId, setMeId] = useState<string | null>(null);
   const [kinshipLang, setKinshipLang] = useState<KinshipLanguage>("en");
+  const [separateLines, setSeparateLines] = useState(true);
   const [lineageFilter, setLineageFilter] = useState<"all" | "maternal" | "paternal">(
     "all"
   );
@@ -132,7 +138,7 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
     return dimmed;
   }, [bundle.graph, meId, lineageFilter]);
 
-  const layoutKey = `${bundle.graph.persons.length}:${bundle.graph.unions.length}:${bundle.graph.persons.map((p) => p.displayName).join(",")}:${activeCluster?.componentId ?? ""}:${meId ?? ""}:${kinshipLang}:${lineageFilter}:${selectedPersonId ?? ""}`;
+  const layoutKey = `${bundle.graph.persons.length}:${bundle.graph.unions.length}:${bundle.graph.persons.map((p) => p.displayName).join(",")}:${activeCluster?.componentId ?? ""}:${meId ?? ""}:${kinshipLang}:${separateLines ? 1 : 0}:${lineageFilter}:${selectedPersonId ?? ""}`;
   const layoutLoading = layoutState?.key !== layoutKey;
   const nodes = layoutState?.nodes ?? [];
   const edges = layoutState?.edges ?? [];
@@ -150,6 +156,7 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
       dimmedIds,
       kinshipLabels,
       kinshipLang,
+      separateLines,
     })
       .then((res) => {
         if (cancelled) return;
@@ -183,6 +190,7 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
     dimmedIds,
     kinshipLabels,
     kinshipLang,
+    separateLines,
     layoutKey,
     fitView,
   ]);
@@ -368,6 +376,25 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
 
           {/* Action Buttons */}
           <div className="order-2 flex items-center gap-1.5 sm:order-3 sm:gap-2">
+            <button
+              type="button"
+              onClick={() => setSeparateLines((v) => !v)}
+              title={
+                separateLines
+                  ? "Separated wires (no overlap) — click for compact shared lines"
+                  : "Compact shared wires — click to separate parallel parent lines"
+              }
+              className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition ${
+                separateLines
+                  ? "border-teal-200 bg-teal-50/70 text-teal-900 hover:bg-teal-100/70"
+                  : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+              }`}
+            >
+              <span className="text-[11px]">
+                Lines: {separateLines ? "Separated" : "Compact"}
+              </span>
+            </button>
+
             <label className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2 py-1.5 text-xs font-semibold text-slate-700">
               <Globe className="h-3.5 w-3.5 text-teal-700" />
               <select
@@ -499,6 +526,7 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
           nodes={nodes}
           edges={edges}
           nodeTypes={nodeTypes}
+          edgeTypes={edgeTypes}
           className="bg-[#FAF8F3]"
           onNodeClick={(_event, node) => {
             if (node.type === "personNode") {
