@@ -1195,6 +1195,35 @@ export async function performAdminReview(
         action.relation,
         { sharedParentId: action.sharedParentId }
       );
+      const mainIds = new Set(
+        computeComponents(record.graph).find((c) => c.isMain)?.personIds ?? []
+      );
+      for (const s of record.submissions) {
+        if (
+          (s.status === "waiting_bridge" || s.status === "needs_review") &&
+          s.clusterPersonIds.some((id) => mainIds.has(id))
+        ) {
+          s.status = "approved";
+        }
+      }
+      writeLocalStore(store);
+      return;
+    }
+
+    if (action.action === "merge_persons") {
+      record.graph = mergePersons(
+        record.graph,
+        action.canonicalPersonId,
+        action.duplicatePersonId
+      );
+      for (const s of record.submissions) {
+        if (
+          (s.status === "waiting_bridge" || s.status === "needs_review") &&
+          s.clusterPersonIds.includes(action.duplicatePersonId)
+        ) {
+          s.status = "approved";
+        }
+      }
       writeLocalStore(store);
       return;
     }
@@ -1285,19 +1314,99 @@ export async function performAdminReview(
       action.relation,
       { sharedParentId: action.sharedParentId }
     );
+    const mainIds = new Set(
+      computeComponents(nextGraph).find((c) => c.isMain)?.personIds ?? []
+    );
+    const connectedSubIds = loaded.submissions
+      .filter(
+        (s) =>
+          (s.status === "waiting_bridge" || s.status === "needs_review") &&
+          s.clusterPersonIds.some((id) => mainIds.has(id))
+      )
+      .map((s) => s.id);
+
     await db!.transaction(async (tx) => {
       await syncGraphInTx(tx, treeId, loaded.graph, nextGraph);
-      await tx.insert(auditLogs).values({
-        treeId,
-        actorRole: "admin",
-        action: "link_persons",
-        snapshotJson: {
-          subjectPersonId: action.subjectPersonId,
-          anchorPersonId: action.anchorPersonId,
-          relation: action.relation,
-        },
-      });
+      const ops: Promise<unknown>[] = [
+        tx.insert(auditLogs).values({
+          treeId,
+          actorRole: "admin",
+          action: "link_persons",
+          snapshotJson: {
+            subjectPersonId: action.subjectPersonId,
+            anchorPersonId: action.anchorPersonId,
+            relation: action.relation,
+          },
+        }),
+      ];
+      if (connectedSubIds.length > 0) {
+        ops.push(
+          tx
+            .update(submissions)
+            .set({ status: "approved" })
+            .where(inArray(submissions.id, connectedSubIds))
+        );
+      }
+      await Promise.all(ops);
     });
+    return;
+  }
+
+  if (action.action === "merge_persons") {
+    const duplicatePerson = loaded.graph.persons.find(
+      (p) => p.id === action.duplicatePersonId
+    );
+    const nextGraph = mergePersons(
+      loaded.graph,
+      action.canonicalPersonId,
+      action.duplicatePersonId
+    );
+    const mergedSubIds = loaded.submissions
+      .filter(
+        (s) =>
+          (s.status === "waiting_bridge" || s.status === "needs_review") &&
+          s.clusterPersonIds.includes(action.duplicatePersonId)
+      )
+      .map((s) => s.id);
+
+    await db!.transaction(async (tx) => {
+      await syncGraphInTx(tx, treeId, loaded.graph, nextGraph);
+      const ops: Promise<unknown>[] = [
+        tx.insert(auditLogs).values({
+          treeId,
+          actorRole: "admin",
+          action: "merge_persons",
+          snapshotJson: {
+            canonicalPersonId: action.canonicalPersonId,
+            duplicatePersonId: action.duplicatePersonId,
+          },
+        }),
+      ];
+      if (mergedSubIds.length > 0) {
+        ops.push(
+          tx
+            .update(submissions)
+            .set({ status: "approved" })
+            .where(inArray(submissions.id, mergedSubIds))
+        );
+      }
+      if (loaded.graph.rootPersonId !== nextGraph.rootPersonId) {
+        ops.push(
+          tx
+            .update(trees)
+            .set({ rootPersonId: nextGraph.rootPersonId })
+            .where(eq(trees.id, treeId))
+        );
+      }
+      await Promise.all(ops);
+    });
+
+    if (
+      duplicatePerson?.photoUrl &&
+      !nextGraph.persons.some((p) => p.photoUrl === duplicatePerson.photoUrl)
+    ) {
+      await removeStoredAvatars([duplicatePerson.photoUrl]);
+    }
     return;
   }
 

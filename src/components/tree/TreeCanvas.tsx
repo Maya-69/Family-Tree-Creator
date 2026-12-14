@@ -532,8 +532,37 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
         clusters={bundle.components}
         activeClusterId={activeCluster?.componentId ?? ""}
         graph={bundle.graph}
+        submissions={bundle.submissions}
+        role={bundle.role}
         onSelectCluster={(id) => setActiveClusterId(id)}
         onFocusPerson={focusPerson}
+        onLinkPerson={
+          bundle.role === "admin"
+            ? async (
+                subjectPersonId: string,
+                anchorPersonId: string,
+                relation: AnchorRelationType
+              ) => {
+                await handleAdminAction({
+                  action: "link_persons",
+                  subjectPersonId,
+                  anchorPersonId,
+                  relation,
+                });
+              }
+            : undefined
+        }
+        onMergePerson={
+          bundle.role === "admin"
+            ? async (canonicalPersonId: string, duplicatePersonId: string) => {
+                await handleAdminAction({
+                  action: "merge_persons",
+                  canonicalPersonId,
+                  duplicatePersonId,
+                });
+              }
+            : undefined
+        }
         onClose={() => setTrayOpen(false)}
       />
 

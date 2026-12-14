@@ -144,6 +144,11 @@ export const adminReviewActionSchema = z.discriminatedUnion("action", [
     sharedParentId: z.string().trim().min(1).nullable().optional(),
   }),
   z.object({
+    action: z.literal("merge_persons"),
+    canonicalPersonId: z.string().trim().min(1),
+    duplicatePersonId: z.string().trim().min(1),
+  }),
+  z.object({
     action: z.literal("clear_person"),
     personId: z.string().trim().min(1),
   }),
