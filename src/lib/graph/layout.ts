@@ -690,3 +690,79 @@ export async function buildTreeLayout(
 
   return { nodes: flowNodes, edges: flowEdges, generations };
 }
+
+export interface ViewportConfig {
+  translateExtent: [[number, number], [number, number]];
+  minZoom: number;
+  maxZoom: number;
+}
+
+/**
+ * Computes comfortable pan boundaries and floor zoom around laid-out nodes so
+ * users can never accidentally scroll the family tree off-screen.
+ */
+export function computeViewportConfig(
+  nodes: Array<{
+    type?: string;
+    position: { x: number; y: number };
+  }>
+): ViewportConfig {
+  if (nodes.length === 0) {
+    return {
+      translateExtent: [
+        [-400, -300],
+        [1200, 900],
+      ],
+      minZoom: 0.35,
+      maxZoom: 1.8,
+    };
+  }
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+
+  for (const n of nodes) {
+    const w =
+      n.type === "personNode"
+        ? PERSON_CARD_WIDTH
+        : n.type === "unionNode"
+          ? UNION_NODE_SIZE
+          : 120;
+    const h =
+      n.type === "personNode"
+        ? PERSON_CARD_HEIGHT
+        : n.type === "unionNode"
+          ? UNION_NODE_SIZE
+          : 44;
+
+    minX = Math.min(minX, n.position.x);
+    minY = Math.min(minY, n.position.y);
+    maxX = Math.max(maxX, n.position.x + w);
+    maxY = Math.max(maxY, n.position.y + h);
+  }
+
+  const rawW = Math.max(1, maxX - minX);
+  const rawH = Math.max(1, maxY - minY);
+  const centerX = (minX + maxX) / 2;
+  const centerY = (minY + maxY) / 2;
+
+  const padX = 280;
+  const padY = 220;
+  const halfExtentW = Math.max(rawW / 2 + padX, 760);
+  const halfExtentH = Math.max(rawH / 2 + padY, 480);
+
+  const minZoom = Number(
+    Math.max(0.15, Math.min(0.35, 900 / Math.max(rawW, rawH))).toFixed(2)
+  );
+
+  return {
+    translateExtent: [
+      [Math.round(centerX - halfExtentW), Math.round(centerY - halfExtentH)],
+      [Math.round(centerX + halfExtentW), Math.round(centerY + halfExtentH)],
+    ],
+    minZoom,
+    maxZoom: 1.8,
+  };
+}

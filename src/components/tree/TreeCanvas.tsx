@@ -18,6 +18,7 @@ import {
   GitMerge,
   Globe,
   Layers,
+  Maximize2,
   Move,
   Plus,
   RotateCcw,
@@ -38,6 +39,7 @@ import {
 } from "@/lib/graph/labels";
 import {
   buildTreeLayout,
+  computeViewportConfig,
   type GenerationFlowData,
   type PersonFlowData,
   type UnionFlowData,
@@ -100,7 +102,8 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
   const [reviewOpen, setReviewOpen] = useState(false);
   const [editWiresMode, setEditWiresMode] = useState(false);
   const [layoutSaving, setLayoutSaving] = useState(false);
-  const suppressFitViewRef = useRef(false);
+  const hasInitialFitRef = useRef(false);
+  const lastClusterIdRef = useRef<string | null>(null);
 
   const [layoutState, setLayoutState] = useState<{
     key: string;
@@ -177,7 +180,6 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
   const persistLayoutOverrides = useCallback(
     async (nextOverrides: TreeLayoutOverrides) => {
       if (bundle.role !== "admin") return;
-      suppressFitViewRef.current = true;
       setBundle((prev) => ({
         ...prev,
         graph: {
@@ -275,15 +277,20 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
   );
 
   const layoutKey = `${bundle.graph.persons.length}:${bundle.graph.unions.length}:${bundle.graph.persons.map((p) => p.displayName).join(",")}:${activeCluster?.componentId ?? ""}:${meId ?? ""}:${kinshipLang}:${separateLines ? 1 : 0}:${splitAnchorMode}:${effectiveBilateralAnchorId ?? ""}:${lineageFilter}:${selectedPersonId ?? ""}:${overridesKey}:${canEditWires ? 1 : 0}`;
-  const layoutLoading = layoutState?.key !== layoutKey;
-  const nodes = layoutState?.nodes ?? [];
+  const layoutLoading = !layoutState;
+  const nodes = useMemo(() => layoutState?.nodes ?? [], [layoutState]);
   const edges = layoutState?.edges ?? [];
+  const viewportConfig = useMemo(() => computeViewportConfig(nodes), [nodes]);
 
   useEffect(() => {
     let cancelled = false;
     const filterSet = activeCluster
       ? new Set(activeCluster.personIds)
       : undefined;
+    const currentClusterId = activeCluster?.componentId ?? "";
+    const shouldFitViewport =
+      !hasInitialFitRef.current ||
+      lastClusterIdRef.current !== currentClusterId;
 
     buildTreeLayout(bundle.graph, {
       personIdsFilter: filterSet,
@@ -307,12 +314,14 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
           nodes: res.nodes,
           edges: res.edges,
         });
-        if (suppressFitViewRef.current) {
-          suppressFitViewRef.current = false;
-        } else {
-          requestAnimationFrame(() => {
-            fitView({ padding: 0.3, duration: 350 });
-          });
+        if (shouldFitViewport && res.nodes.length > 0) {
+          hasInitialFitRef.current = true;
+          lastClusterIdRef.current = currentClusterId;
+          setTimeout(() => {
+            if (!cancelled) {
+              fitView({ padding: 0.25, duration: 280 });
+            }
+          }, 60);
         }
       })
       .catch(() => {
@@ -390,6 +399,7 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
       c.personIds.includes(personId)
     );
     if (ownerCluster && ownerCluster.componentId !== activeClusterId) {
+      lastClusterIdRef.current = ownerCluster.componentId;
       setActiveClusterId(ownerCluster.componentId);
     }
     setSelectedPersonId(personId);
@@ -527,6 +537,16 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
 
           {/* Action Buttons */}
           <div className="order-2 flex items-center gap-1.5 sm:order-3 sm:gap-2">
+            <button
+              type="button"
+              onClick={() => fitView({ padding: 0.25, duration: 300 })}
+              title="Recenter and fit the whole tree in view"
+              className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
+            >
+              <Maximize2 className="h-3.5 w-3.5 text-teal-700" />
+              <span className="hidden xl:inline text-[11px]">Fit Tree</span>
+            </button>
+
             <button
               type="button"
               onClick={() => setSeparateLines((v) => !v)}
@@ -802,14 +822,16 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
               setSelectedPersonId(node.id);
             }
           }}
-          fitView
-          fitViewOptions={{ padding: 0.25, minZoom: 0.04 }}
-          minZoom={0.04}
-          maxZoom={2.2}
+          translateExtent={viewportConfig.translateExtent}
+          minZoom={viewportConfig.minZoom}
+          maxZoom={viewportConfig.maxZoom}
           proOptions={{ hideAttribution: true }}
         >
           <Background color="#d6d3c9" gap={24} size={1.2} />
-          <Controls className="!rounded-xl !border-slate-200 !bg-white !shadow-md" />
+          <Controls
+            className="!rounded-xl !border-slate-200 !bg-white !shadow-md"
+            fitViewOptions={{ padding: 0.25 }}
+          />
           <MiniMap
             className="hidden !rounded-xl !border-slate-200 !bg-white/95 sm:block"
             nodeColor={(n) => {

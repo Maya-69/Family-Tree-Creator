@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { connectRelation } from "@/lib/graph/components";
 import {
   buildTreeLayout,
+  computeViewportConfig,
   PERSON_CARD_WIDTH,
   TILE_HEIGHT,
   TILE_WIDTH,
@@ -309,5 +310,25 @@ describe("buildTreeLayout", () => {
     };
     expect(viewerKidData.canEditWires).toBe(false);
     expect(viewerKidData.hasCustomWaypoints).toBe(true);
+  });
+
+  it("computes bounded translateExtent and safe minZoom floor for small and large trees", () => {
+    const small = computeViewportConfig([
+      { type: "personNode", position: { x: 32, y: 52 } },
+      { type: "personNode", position: { x: 292, y: 52 } },
+    ]);
+    expect(small.minZoom).toBe(0.35);
+    expect(small.maxZoom).toBe(1.8);
+    expect(small.translateExtent[0][0]).toBeLessThan(32);
+    expect(small.translateExtent[1][0]).toBeGreaterThan(292 + PERSON_CARD_WIDTH);
+
+    const huge = computeViewportConfig([
+      { type: "personNode", position: { x: -2000, y: 0 } },
+      { type: "personNode", position: { x: 2500, y: 1200 } },
+    ]);
+    expect(huge.minZoom).toBeGreaterThanOrEqual(0.15);
+    expect(huge.minZoom).toBeLessThan(0.35);
+    expect(huge.translateExtent[0][0]).toBe(-2280);
+    expect(huge.translateExtent[1][0]).toBe(2780 + PERSON_CARD_WIDTH);
   });
 });
