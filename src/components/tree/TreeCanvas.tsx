@@ -596,12 +596,23 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
               }
             : undefined
         }
-        onDeletePerson={
+        onClearPerson={
           bundle.role === "admin"
             ? async (personId: string) => {
                 await handleAdminAction({
+                  action: "clear_person",
+                  personId,
+                });
+              }
+            : undefined
+        }
+        onDeletePerson={
+          bundle.role === "admin"
+            ? async (personId: string, mode: "single" | "cascade") => {
+                await handleAdminAction({
                   action: "delete_person",
                   personId,
+                  mode,
                 });
                 setSelectedPersonId(null);
                 if (meId === personId) setMeId(null);

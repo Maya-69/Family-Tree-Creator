@@ -5,6 +5,7 @@ import Image from "next/image";
 import {
   ArrowRight,
   Edit3,
+  Eraser,
   Link2,
   Plus,
   Sparkles,
@@ -13,6 +14,7 @@ import {
   Users,
   X,
 } from "lucide-react";
+import { previewDeleteImpact } from "@/lib/graph/components";
 import { computeKinship, computeLineageBuckets } from "@/lib/graph/kinship";
 import { translateKinship, type KinshipLanguage } from "@/lib/graph/kinship-i18n";
 import {
@@ -56,7 +58,11 @@ interface PersonDrawerProps {
     anchorId: string,
     relation: AnchorRelationType
   ) => Promise<void>;
-  onDeletePerson?: (personId: string) => Promise<void>;
+  onClearPerson?: (personId: string) => Promise<void>;
+  onDeletePerson?: (
+    personId: string,
+    mode: "single" | "cascade"
+  ) => Promise<void>;
 }
 
 export function PersonDrawer({
@@ -72,6 +78,7 @@ export function PersonDrawer({
   onQuickAdd,
   onUpdatePerson,
   onLinkPerson,
+  onClearPerson,
   onDeletePerson,
 }: PersonDrawerProps) {
   const [linkTargetId, setLinkTargetId] = useState("");
@@ -80,7 +87,7 @@ export function PersonDrawer({
   const [linking, setLinking] = useState(false);
   const [linkError, setLinkError] = useState<string | null>(null);
 
-  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deletePanel, setDeletePanel] = useState<"closed" | "menu" | "clear" | "delete">("closed");
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
@@ -142,6 +149,45 @@ export function PersonDrawer({
     }
   }
 
+  const deleteImpact =
+    role === "admin" && onDeletePerson && graph.persons.length > 1
+      ? previewDeleteImpact(graph, person.id)
+      : { orphanedPersonIds: [], orphanedNames: [] };
+
+  async function runClearNode() {
+    if (!person || !onClearPerson) return;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await onClearPerson(person.id);
+      setEditName("");
+      setEditBirthDate("");
+      setEditBirthYear("");
+      setEditGender("unspecified");
+      setEditBio("");
+      setEditIsLiving(true);
+      setEditing(false);
+      setDeletePanel("closed");
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : "Clear failed.");
+    } finally {
+      setDeleting(false);
+    }
+  }
+
+  async function runDeleteNode(mode: "single" | "cascade") {
+    if (!person || !onDeletePerson) return;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await onDeletePerson(person.id, mode);
+      setDeletePanel("closed");
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : "Delete failed.");
+    } finally {
+      setDeleting(false);
+    }
+  }
   const canEditThisNode =
     role === "admin" ||
     (role === "contributor" && (Boolean(person.isPlaceholder) || blankNode));
@@ -556,55 +602,133 @@ export function PersonDrawer({
         </div>
       )}
 
-      {role === "admin" && onDeletePerson && graph.persons.length > 1 && (
+      {role === "admin" && (onClearPerson || (onDeletePerson && graph.persons.length > 1)) && (
         <div className="mt-4 rounded-2xl border border-rose-200 bg-rose-50/50 p-3.5">
-          {!confirmDelete ? (
-            <button
-              type="button"
-              onClick={() => {
-                setDeleteError(null);
-                setConfirmDelete(true);
-              }}
-              className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-white px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              Delete {personTitle}
-            </button>
-          ) : (
-            <div className="space-y-2">
-              <p className="text-xs font-semibold text-rose-900">
-                Remove {personTitle} from this tree?
-              </p>
-              {deleteError && (
-                <p className="text-xs text-rose-700">{deleteError}</p>
+          {deletePanel === "closed" && (
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {onClearPerson && !blankNode && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDeleteError(null);
+                    setDeletePanel("clear");
+                  }}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-amber-300 bg-white px-3 py-2 text-xs font-semibold text-amber-800 hover:bg-amber-50"
+                >
+                  <Eraser className="h-3.5 w-3.5" />
+                  Clear Content
+                </button>
               )}
+              {onDeletePerson && graph.persons.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDeleteError(null);
+                    setDeletePanel("delete");
+                  }}
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-white px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50 ${
+                    !onClearPerson || blankNode ? "sm:col-span-2" : ""
+                  }`}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Delete Node
+                </button>
+              )}
+            </div>
+          )}
+
+          {deletePanel === "clear" && (
+            <div className="space-y-2">
+              <p className="text-xs font-semibold text-amber-950">
+                Clear all details from {personTitle}?
+              </p>
+              <p className="text-[11px] text-amber-900">
+                Wipes name, birth info, photo, and bio while keeping this node&apos;s connections in the tree (it will display its relation label instead).
+              </p>
+              {deleteError && <p className="text-xs text-rose-700">{deleteError}</p>}
               <div className="flex gap-2">
                 <button
                   type="button"
                   disabled={deleting}
-                  onClick={async () => {
-                    setDeleting(true);
-                    setDeleteError(null);
-                    try {
-                      await onDeletePerson(person.id);
-                      setConfirmDelete(false);
-                    } catch (err) {
-                      setDeleteError(
-                        err instanceof Error ? err.message : "Delete failed."
-                      );
-                    } finally {
-                      setDeleting(false);
-                    }
-                  }}
-                  className="flex-1 rounded-xl bg-rose-600 px-3 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+                  onClick={runClearNode}
+                  className="flex-1 rounded-xl bg-amber-600 px-3 py-2 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
                 >
-                  {deleting ? "Deleting..." : "Yes, Delete"}
+                  {deleting ? "Clearing..." : "Yes, Clear Content"}
                 </button>
                 <button
                   type="button"
                   disabled={deleting}
-                  onClick={() => setConfirmDelete(false)}
+                  onClick={() => setDeletePanel("closed")}
                   className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
+
+          {deletePanel === "delete" && (
+            <div className="space-y-2.5">
+              <p className="text-xs font-semibold text-rose-900">
+                Delete {personTitle}
+              </p>
+              {deleteImpact.orphanedPersonIds.length > 0 ? (
+                <div className="rounded-xl border border-rose-200 bg-white p-2.5 text-[11px] text-slate-700">
+                  <p className="font-semibold text-rose-800">
+                    Removing this node will disconnect {deleteImpact.orphanedPersonIds.length} dependent{" "}
+                    {deleteImpact.orphanedPersonIds.length === 1 ? "relative" : "relatives"}:
+                  </p>
+                  <p className="mt-1 font-medium text-slate-900">
+                    {deleteImpact.orphanedNames.slice(0, 5).join(", ")}
+                    {deleteImpact.orphanedNames.length > 5
+                      ? ` + ${deleteImpact.orphanedNames.length - 5} more`
+                      : ""}
+                  </p>
+                </div>
+              ) : (
+                <p className="text-[11px] text-rose-800">
+                  Removes this node and automatically cleans up any empty unions or blank leaves left behind.
+                </p>
+              )}
+
+              {deleteError && <p className="text-xs text-rose-700">{deleteError}</p>}
+
+              <div className="flex flex-col gap-1.5">
+                {deleteImpact.orphanedPersonIds.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={deleting}
+                    onClick={() => runDeleteNode("cascade")}
+                    className="w-full rounded-xl bg-rose-600 px-3 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+                  >
+                    {deleting
+                      ? "Deleting..."
+                      : `Delete Node + ${deleteImpact.orphanedPersonIds.length} Dependent ${
+                          deleteImpact.orphanedPersonIds.length === 1 ? "Relative" : "Relatives"
+                        }`}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={() => runDeleteNode("single")}
+                  className={`w-full rounded-xl px-3 py-2 text-xs font-semibold disabled:opacity-50 ${
+                    deleteImpact.orphanedPersonIds.length > 0
+                      ? "border border-rose-300 bg-white text-rose-700 hover:bg-rose-50"
+                      : "bg-rose-600 text-white hover:bg-rose-700"
+                  }`}
+                >
+                  {deleting
+                    ? "Deleting..."
+                    : deleteImpact.orphanedPersonIds.length > 0
+                      ? `Delete Only ${personTitle} (Keep Others)`
+                      : `Yes, Delete ${personTitle}`}
+                </button>
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={() => setDeletePanel("closed")}
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                 >
                   Cancel
                 </button>

@@ -3,6 +3,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 import {
+  clearPersonContent,
   computeComponents,
   connectRelation,
   deletePerson,
@@ -1198,8 +1199,25 @@ export async function performAdminReview(
       return;
     }
 
+    if (action.action === "clear_person") {
+      record.graph = clearPersonContent(record.graph, action.personId);
+      writeLocalStore(store);
+      return;
+    }
+
     if (action.action === "delete_person") {
-      record.graph = deletePerson(record.graph, action.personId);
+      record.graph = deletePerson(record.graph, action.personId, {
+        cascadeDependents: action.mode === "cascade",
+      });
+      const survivingIds = new Set(record.graph.persons.map((p) => p.id));
+      for (const s of record.submissions) {
+        if (
+          s.clusterPersonIds.length > 0 &&
+          !s.clusterPersonIds.some((id) => survivingIds.has(id))
+        ) {
+          s.status = "rejected";
+        }
+      }
       writeLocalStore(store);
       return;
     }
@@ -1283,9 +1301,38 @@ export async function performAdminReview(
     return;
   }
 
-  if (action.action === "delete_person") {
+  if (action.action === "clear_person") {
     const targetPerson = loaded.graph.persons.find((p) => p.id === action.personId);
-    const nextGraph = deletePerson(loaded.graph, action.personId);
+    const nextGraph = clearPersonContent(loaded.graph, action.personId);
+
+    await db!.transaction(async (tx) => {
+      await syncGraphInTx(tx, treeId, loaded.graph, nextGraph);
+      await tx.insert(auditLogs).values({
+        treeId,
+        actorRole: "admin",
+        action: "clear_person",
+        snapshotJson: { clearedPersonId: action.personId },
+      });
+    });
+
+    await removeStoredAvatars([targetPerson?.photoUrl]);
+    return;
+  }
+
+  if (action.action === "delete_person") {
+    const nextGraph = deletePerson(loaded.graph, action.personId, {
+      cascadeDependents: action.mode === "cascade",
+    });
+    const survivingIds = new Set(nextGraph.persons.map((p) => p.id));
+    const removedPersons = loaded.graph.persons.filter((p) => !survivingIds.has(p.id));
+    const deadSubIds = loaded.submissions
+      .filter(
+        (s) =>
+          s.status !== "rejected" &&
+          s.clusterPersonIds.length > 0 &&
+          !s.clusterPersonIds.some((id) => survivingIds.has(id))
+      )
+      .map((s) => s.id);
 
     await db!.transaction(async (tx) => {
       await syncGraphInTx(tx, treeId, loaded.graph, nextGraph);
@@ -1294,7 +1341,11 @@ export async function performAdminReview(
           treeId,
           actorRole: "admin",
           action: "delete_person",
-          snapshotJson: { deletedPerson: targetPerson ?? { id: action.personId } },
+          snapshotJson: {
+            mode: action.mode,
+            deletedCount: removedPersons.length,
+            deletedIds: removedPersons.map((p) => p.id),
+          },
         }),
       ];
       if (loaded.graph.rootPersonId !== nextGraph.rootPersonId) {
@@ -1305,18 +1356,34 @@ export async function performAdminReview(
             .where(eq(trees.id, treeId))
         );
       }
+      if (deadSubIds.length > 0) {
+        ops.push(
+          tx
+            .update(submissions)
+            .set({ status: "rejected" })
+            .where(inArray(submissions.id, deadSubIds))
+        );
+      }
       await Promise.all(ops);
     });
 
-    const match = targetPerson?.photoUrl?.match(
-      /\/api\/uploads\/photo\/([0-9a-f-]{36}\.webp)$/i
-    );
-    const supabase = getSupabaseAdmin();
-    if (match && supabase) {
-      const bucket = process.env.SUPABASE_STORAGE_BUCKET || "tree-photos";
-      await supabase.storage.from(bucket).remove([`avatars/${match[1]}`]).catch(() => {});
-    }
+    await removeStoredAvatars(removedPersons.map((p) => p.photoUrl));
   }
+}
+
+async function removeStoredAvatars(
+  photoUrls: Array<string | null | undefined>
+): Promise<void> {
+  const paths = photoUrls
+    .map((url) => url?.match(/\/api\/uploads\/photo\/([0-9a-f-]{36}\.webp)$/i)?.[1])
+    .filter((file): file is string => Boolean(file))
+    .map((file) => `avatars/${file}`);
+  if (paths.length === 0) return;
+
+  const supabase = getSupabaseAdmin();
+  if (!supabase) return;
+  const bucket = process.env.SUPABASE_STORAGE_BUCKET || "tree-photos";
+  await supabase.storage.from(bucket).remove(paths).catch(() => {});
 }
 
 

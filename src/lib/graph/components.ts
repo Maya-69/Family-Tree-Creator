@@ -1,4 +1,5 @@
 import { wouldCreateCycle } from "./cycle";
+import { isUnnamedNode, resolveDisplayTitle } from "./labels";
 import type {
   AnchorRelationType,
   ComponentCluster,
@@ -418,11 +419,195 @@ export function mergePersons(
   };
 }
 
+function removeSinglePersonAndPrune(
+  graph: GraphState,
+  personId: string,
+  pruneIsolatedBlanks: boolean
+): { graph: GraphState; removedIds: string[] } {
+  const removed = new Set<string>([personId]);
+
+  const filterUnions = (
+    unions: UnionNode[],
+    excluded: Set<string>
+  ): UnionNode[] =>
+    unions
+      .map((u) => ({
+        ...u,
+        partnerIds: u.partnerIds.filter((id) => !excluded.has(id)),
+        childIds: u.childIds.filter((id) => !excluded.has(id)),
+      }))
+      .filter((u) => {
+        if (u.partnerIds.length >= 2) return true;
+        if (u.partnerIds.length === 1 && u.childIds.length >= 1) return true;
+        if (u.partnerIds.length === 0 && u.childIds.length >= 2) return true;
+        return false;
+      });
+
+  let unions = filterUnions(graph.unions, removed);
+  let persons = graph.persons.filter((p) => !removed.has(p.id));
+
+  if (pruneIsolatedBlanks && persons.length > 1) {
+    // Prune any unnamed blank nodes that now have zero remaining edges after deletion
+    let changed = true;
+    while (changed && persons.length > 1) {
+      changed = false;
+      const connected = new Set<string>();
+      for (const u of unions) {
+        for (const pid of u.partnerIds) connected.add(pid);
+        for (const cid of u.childIds) connected.add(cid);
+      }
+      for (const p of persons) {
+        if (persons.length - removed.size <= 0) break;
+        if (!connected.has(p.id) && isUnnamedNode(p)) {
+          // Only prune if it previously had at least one union in the original graph
+          const hadOriginalUnion = graph.unions.some(
+            (u) => u.partnerIds.includes(p.id) || u.childIds.includes(p.id)
+          );
+          if (hadOriginalUnion && persons.length > 1) {
+            removed.add(p.id);
+            changed = true;
+          }
+        }
+      }
+      if (changed) {
+        persons = graph.persons.filter((p) => !removed.has(p.id));
+        unions = filterUnions(graph.unions, removed);
+      }
+    }
+  }
+
+  const nextRootPersonId =
+    graph.rootPersonId && !removed.has(graph.rootPersonId)
+      ? graph.rootPersonId
+      : persons[0]?.id ?? null;
+
+  return {
+    graph: {
+      ...graph,
+      rootPersonId: nextRootPersonId,
+      persons,
+      unions,
+    },
+    removedIds: Array.from(removed),
+  };
+}
+
+export interface DeleteImpactPreview {
+  orphanedPersonIds: string[];
+  orphanedNames: string[];
+}
+
 /**
- * Removes `personId` from the graph, strips their union memberships,
- * and prunes degenerate unions (e.g. empty unions or 1-member non-parent unions).
+ * Simulates deleting `personId` and reports any nodes from the same component
+ * that would become disconnected/stranded from the component's main trunk.
  */
-export function deletePerson(graph: GraphState, personId: string): GraphState {
+export function previewDeleteImpact(
+  graph: GraphState,
+  personId: string
+): DeleteImpactPreview {
+  if (!graph.persons.some((p) => p.id === personId)) {
+    return { orphanedPersonIds: [], orphanedNames: [] };
+  }
+
+  const prevComponents = computeComponents(graph);
+  const ownerComp = prevComponents.find((c) => c.personIds.includes(personId));
+  if (!ownerComp) {
+    return { orphanedPersonIds: [], orphanedNames: [] };
+  }
+
+  const { graph: afterSingle } = removeSinglePersonAndPrune(graph, personId, false);
+  const nextComponents = computeComponents(afterSingle);
+
+  const remainingFromComp = new Set(
+    ownerComp.personIds.filter((id) => id !== personId)
+  );
+  if (remainingFromComp.size <= 1) {
+    return { orphanedPersonIds: [], orphanedNames: [] };
+  }
+
+  // Pick the surviving trunk sub-component inside `ownerComp`
+  const nextGroupsInOwner = nextComponents
+    .map((c) => c.personIds.filter((id) => remainingFromComp.has(id)))
+    .filter((ids) => ids.length > 0);
+
+  if (nextGroupsInOwner.length <= 1) {
+    return { orphanedPersonIds: [], orphanedNames: [] };
+  }
+
+  let trunk =
+    graph.rootPersonId && graph.rootPersonId !== personId
+      ? nextGroupsInOwner.find((ids) => ids.includes(graph.rootPersonId!))
+      : undefined;
+
+  if (!trunk) {
+    trunk = nextGroupsInOwner.reduce((best, cur) =>
+      cur.length > best.length ? cur : best
+    );
+  }
+
+  const trunkSet = new Set(trunk);
+  const personById = new Map(graph.persons.map((p) => [p.id, p]));
+  const orphanedPersonIds: string[] = [];
+  const orphanedNames: string[] = [];
+
+  for (const id of remainingFromComp) {
+    if (!trunkSet.has(id)) {
+      orphanedPersonIds.push(id);
+      const p = personById.get(id);
+      if (p) orphanedNames.push(resolveDisplayTitle(graph, p));
+    }
+  }
+
+  return { orphanedPersonIds, orphanedNames };
+}
+
+/**
+ * Clears all profile content from a node (name, birth dates, gender, bio, photo)
+ * while keeping its node slot and structural family connections intact.
+ */
+export function clearPersonContent(
+  graph: GraphState,
+  personId: string
+): GraphState {
+  const exists = graph.persons.some((p) => p.id === personId);
+  if (!exists) {
+    throw new Error("Person not found in this tree.");
+  }
+
+  return {
+    ...graph,
+    persons: graph.persons.map((p) =>
+      p.id === personId
+        ? {
+            ...p,
+            displayName: "",
+            birthYear: null,
+            birthDate: null,
+            gender: "unspecified",
+            bio: null,
+            photoUrl: null,
+            isLiving: true,
+            isPlaceholder: true,
+          }
+        : p
+    ),
+  };
+}
+
+export interface DeletePersonOptions {
+  cascadeDependents?: boolean;
+}
+
+/**
+ * Removes `personId` from the graph, strips union memberships,
+ * prunes degenerate unions + stranded unnamed blank leaves,
+ * and optionally removes dependent severed branch nodes.
+ */
+export function deletePerson(
+  graph: GraphState,
+  personId: string,
+  options: DeletePersonOptions = {}
+): GraphState {
   const exists = graph.persons.some((p) => p.id === personId);
   if (!exists) {
     throw new Error("Person not found in this tree.");
@@ -431,28 +616,30 @@ export function deletePerson(graph: GraphState, personId: string): GraphState {
     throw new Error("Cannot delete the last remaining person in the tree.");
   }
 
-  const persons = graph.persons.filter((p) => p.id !== personId);
-  const unions = graph.unions
-    .map((u) => ({
-      ...u,
-      partnerIds: u.partnerIds.filter((id) => id !== personId),
-      childIds: u.childIds.filter((id) => id !== personId),
-    }))
-    .filter((u) => {
-      // Keep union only if it still connects >= 2 people or represents a parent->child link
-      if (u.partnerIds.length >= 2) return true;
-      if (u.partnerIds.length === 1 && u.childIds.length >= 1) return true;
-      if (u.partnerIds.length === 0 && u.childIds.length >= 2) return true;
-      return false;
-    });
+  const toRemove = new Set<string>([personId]);
+  if (options.cascadeDependents) {
+    const impact = previewDeleteImpact(graph, personId);
+    for (const id of impact.orphanedPersonIds) {
+      if (graph.persons.length - toRemove.size <= 1) break;
+      toRemove.add(id);
+    }
+  }
 
-  const nextRootPersonId =
-    graph.rootPersonId === personId ? persons[0]?.id ?? null : graph.rootPersonId;
-
-  return {
+  // First remove target + cascaded dependents, then prune isolated newly-stranded blank leaves
+  let working: GraphState = {
     ...graph,
-    rootPersonId: nextRootPersonId,
-    persons,
-    unions,
+    persons: graph.persons.filter((p) => !toRemove.has(p.id) || p.id === personId),
+    unions: graph.unions.map((u) => ({
+      ...u,
+      partnerIds: u.partnerIds.filter((id) => !toRemove.has(id) || id === personId),
+      childIds: u.childIds.filter((id) => !toRemove.has(id) || id === personId),
+    })),
   };
+
+  if (working.persons.length <= 1 && toRemove.size > 1) {
+    throw new Error("Cannot delete all remaining people in the tree.");
+  }
+
+  working = removeSinglePersonAndPrune(working, personId, true).graph;
+  return working;
 }

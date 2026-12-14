@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  clearPersonContent,
   computeComponents,
   connectRelation,
   deletePerson,
   mergePersons,
+  previewDeleteImpact,
 } from "@/lib/graph/components";
+import { resolveDisplayTitle } from "@/lib/graph/labels";
 import type { GraphState } from "@/lib/graph/types";
 
 describe("computeComponents and stitching", () => {
@@ -139,5 +142,82 @@ describe("computeComponents and stitching", () => {
     expect(graph.unions[0].childIds).toEqual(["me"]);
     expect(graph.unions[1].partnerIds).toEqual(["mom"]);
     expect(graph.unions[1].childIds).toEqual(["half"]);
+  });
+
+  it("clears node content while preserving structural edges and contextual relation label", () => {
+    const graph: GraphState = {
+      treeId: "t1",
+      title: "Clear Test",
+      rootPersonId: "dad",
+      persons: [
+        { id: "dad", treeId: "t1", displayName: "Rajesh", birthYear: 1966, gender: "male", bio: null, photoUrl: null, isLiving: true },
+        { id: "son", treeId: "t1", displayName: "Rohit", birthYear: 1995, birthDate: "1995-05-05", gender: "male", bio: "Pune", photoUrl: "/api/uploads/photo/abc.webp", isLiving: true },
+      ],
+      unions: [
+        { id: "u1", treeId: "t1", unionType: "unknown", startYear: null, partnerIds: ["dad"], childIds: ["son"] },
+      ],
+    };
+
+    const cleared = clearPersonContent(graph, "son");
+    const clearedSon = cleared.persons.find((p) => p.id === "son")!;
+    expect(clearedSon.displayName).toBe("");
+    expect(clearedSon.birthYear).toBeNull();
+    expect(clearedSon.birthDate).toBeNull();
+    expect(clearedSon.bio).toBeNull();
+    expect(clearedSon.photoUrl).toBeNull();
+    expect(clearedSon.isPlaceholder).toBe(true);
+    expect(cleared.unions[0].childIds).toEqual(["son"]);
+    expect(resolveDisplayTitle(cleared, clearedSon)).toBe("Child of Rajesh");
+  });
+
+  it("previews severed dependents and supports single delete, cascade delete, and blank-leaf cleanup", () => {
+    const graph: GraphState = {
+      treeId: "t1",
+      title: "Cascade Test",
+      rootPersonId: "me",
+      persons: [
+        { id: "me", treeId: "t1", displayName: "Meera", birthYear: 1995, gender: "female", bio: null, photoUrl: null, isLiving: true },
+        { id: "mom", treeId: "t1", displayName: "Sunita", birthYear: 1969, gender: "female", bio: null, photoUrl: null, isLiving: true },
+        { id: "nana", treeId: "t1", displayName: "Mohan", birthYear: 1940, gender: "male", bio: null, photoUrl: null, isLiving: false },
+        { id: "mama", treeId: "t1", displayName: "Rohit", birthYear: 1970, gender: "male", bio: null, photoUrl: null, isLiving: true },
+        { id: "blank_kid", treeId: "t1", displayName: "", birthYear: null, gender: "male", bio: null, photoUrl: null, isLiving: true, isPlaceholder: true },
+      ],
+      unions: [
+        { id: "u_me", treeId: "t1", unionType: "marriage", startYear: 1990, partnerIds: ["mom"], childIds: ["me", "blank_kid"] },
+        { id: "u_nana", treeId: "t1", unionType: "marriage", startYear: 1965, partnerIds: ["nana"], childIds: ["mom", "mama"] },
+      ],
+    };
+
+    // Deleting Sunita leaves Nana + Mama disconnected from root Meera (blank_kid stays linked as Meera's brother)
+    const impact = previewDeleteImpact(graph, "mom");
+    expect(impact.orphanedPersonIds).toContain("nana");
+    expect(impact.orphanedPersonIds).toContain("mama");
+
+    // Single delete of Sunita keeps Mohan & Rohit intact cleanly
+    const single = deletePerson(graph, "mom", { cascadeDependents: false });
+    expect(single.persons.map((p) => p.id)).toContain("nana");
+    expect(single.persons.map((p) => p.id)).toContain("mama");
+
+    // Cascade delete of Sunita removes Sunita + severed Nana & Mama, keeping Meera + her sibling blank_kid
+    const cascaded = deletePerson(graph, "mom", { cascadeDependents: true });
+    expect(cascaded.persons.map((p) => p.id)).toEqual(["me", "blank_kid"]);
+    expect(cascaded.unions).toHaveLength(1);
+    expect(cascaded.unions[0].childIds).toEqual(["me", "blank_kid"]);
+
+    // Deleting a node that holds a stranded 0-other-link blank leaf auto-cleans that dead blank leaf too
+    const withSoloBlank: GraphState = {
+      ...cascaded,
+      persons: [
+        ...cascaded.persons,
+        { id: "only_parent", treeId: "t1", displayName: "Aunt", birthYear: 1975, gender: "female", bio: null, photoUrl: null, isLiving: true },
+        { id: "orphan_blank", treeId: "t1", displayName: "", birthYear: null, gender: "male", bio: null, photoUrl: null, isLiving: true, isPlaceholder: true },
+      ],
+      unions: [
+        ...cascaded.unions,
+        { id: "u_solo", treeId: "t1", unionType: "unknown", startYear: null, partnerIds: ["only_parent"], childIds: ["orphan_blank"] },
+      ],
+    };
+    const afterSoloDelete = deletePerson(withSoloBlank, "only_parent");
+    expect(afterSoloDelete.persons.some((p) => p.id === "orphan_blank")).toBe(false);
   });
 });
