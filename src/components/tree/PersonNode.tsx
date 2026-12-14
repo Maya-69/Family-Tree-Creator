@@ -22,6 +22,7 @@ export const PersonNode = memo(function PersonNode({
     resolvedName,
     isUnnamed,
     branchColor,
+    lineageSide,
     isMe,
     isHighlighted,
     isDimmed,
@@ -30,10 +31,16 @@ export const PersonNode = memo(function PersonNode({
   } = data as PersonFlowData;
   const displayTitle = resolvedName || person.displayName || "Unnamed Relative";
   const showDashed = Boolean(person.isPlaceholder || isUnnamed);
+  const cardBgClass =
+    lineageSide === "paternal"
+      ? "bg-[#EFF6FF]"
+      : lineageSide === "maternal"
+        ? "bg-[#FFF1F2]"
+        : "bg-white";
 
   return (
     <div
-      className={`group relative flex h-[88px] w-[196px] items-center gap-2.5 rounded-2xl bg-white px-3 py-2.5 shadow-sm transition-all ${
+      className={`group relative flex h-[88px] w-[196px] items-center gap-2.5 rounded-2xl ${cardBgClass} px-3 py-2.5 shadow-sm transition-all ${
         selected || isHighlighted
           ? "ring-4 ring-teal-500/40 shadow-md scale-[1.03]"
           : "hover:shadow-md"
@@ -139,6 +146,17 @@ export const PersonNode = memo(function PersonNode({
         position={Position.Bottom}
         className="!h-1.5 !w-1.5 !border-0 !opacity-0"
       />
+
+      {lineageSide === "paternal" && (
+        <span className="absolute -bottom-2 right-3 rounded-full bg-blue-700 px-1.5 py-0.2 text-[9px] font-semibold text-white shadow-2xs">
+          Dad&apos;s side
+        </span>
+      )}
+      {lineageSide === "maternal" && (
+        <span className="absolute -bottom-2 right-3 rounded-full bg-rose-700 px-1.5 py-0.2 text-[9px] font-semibold text-white shadow-2xs">
+          Mom&apos;s side
+        </span>
+      )}
     </div>
   );
 });

@@ -80,6 +80,7 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
   const [meId, setMeId] = useState<string | null>(null);
   const [kinshipLang, setKinshipLang] = useState<KinshipLanguage>("en");
   const [separateLines, setSeparateLines] = useState(true);
+  const [splitAnchorMode, setSplitAnchorMode] = useState<"root" | "me">("root");
   const [lineageFilter, setLineageFilter] = useState<"all" | "maternal" | "paternal">(
     "all"
   );
@@ -138,7 +139,10 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
     return dimmed;
   }, [bundle.graph, meId, lineageFilter]);
 
-  const layoutKey = `${bundle.graph.persons.length}:${bundle.graph.unions.length}:${bundle.graph.persons.map((p) => p.displayName).join(",")}:${activeCluster?.componentId ?? ""}:${meId ?? ""}:${kinshipLang}:${separateLines ? 1 : 0}:${lineageFilter}:${selectedPersonId ?? ""}`;
+  const effectiveBilateralAnchorId =
+    splitAnchorMode === "me" && meId ? meId : bundle.graph.rootPersonId;
+
+  const layoutKey = `${bundle.graph.persons.length}:${bundle.graph.unions.length}:${bundle.graph.persons.map((p) => p.displayName).join(",")}:${activeCluster?.componentId ?? ""}:${meId ?? ""}:${kinshipLang}:${separateLines ? 1 : 0}:${splitAnchorMode}:${effectiveBilateralAnchorId ?? ""}:${lineageFilter}:${selectedPersonId ?? ""}`;
   const layoutLoading = layoutState?.key !== layoutKey;
   const nodes = layoutState?.nodes ?? [];
   const edges = layoutState?.edges ?? [];
@@ -157,6 +161,7 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
       kinshipLabels,
       kinshipLang,
       separateLines,
+      bilateralAnchorId: effectiveBilateralAnchorId,
     })
       .then((res) => {
         if (cancelled) return;
@@ -191,6 +196,7 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
     kinshipLabels,
     kinshipLang,
     separateLines,
+    effectiveBilateralAnchorId,
     layoutKey,
     fitView,
   ]);
@@ -466,6 +472,60 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
           </div>
         </div>
       </header>
+
+      {/* Bilateral Dad Left / Mom Right Legend + Split Anchor Toggle */}
+      <div className="z-10 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 bg-white/80 px-4 py-1.5 text-[11px] text-slate-700 backdrop-blur">
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="inline-flex items-center gap-1.5 font-semibold text-blue-800">
+            <span className="h-2.5 w-2.5 rounded-full bg-blue-700" />
+            Dad&apos;s Side (Left)
+          </span>
+          <span className="inline-flex items-center gap-1.5 font-semibold text-teal-800">
+            <span className="h-2.5 w-2.5 rounded-full bg-teal-700" />
+            Core / Center
+          </span>
+          <span className="inline-flex items-center gap-1.5 font-semibold text-rose-800">
+            <span className="h-2.5 w-2.5 rounded-full bg-rose-700" />
+            Mom&apos;s Side (Right)
+          </span>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+            Split around:
+          </span>
+          <div className="flex rounded-lg bg-slate-100 p-0.5 text-[11px] font-semibold">
+            <button
+              type="button"
+              onClick={() => setSplitAnchorMode("root")}
+              className={`rounded-md px-2 py-0.5 transition ${
+                splitAnchorMode === "root" || !meId
+                  ? "bg-white text-slate-900 shadow-2xs"
+                  : "text-slate-500 hover:text-slate-800"
+              }`}
+            >
+              Creator (Root)
+            </button>
+            <button
+              type="button"
+              disabled={!meId}
+              title={
+                meId
+                  ? "Split Left/Right around your selected 'Viewing as Me' node"
+                  : "Click any person -> Set as Me to enable splitting around them"
+              }
+              onClick={() => setSplitAnchorMode("me")}
+              className={`rounded-md px-2 py-0.5 transition disabled:cursor-not-allowed disabled:opacity-45 ${
+                splitAnchorMode === "me" && meId
+                  ? "bg-teal-700 text-white shadow-2xs"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              Viewing as Me
+            </button>
+          </div>
+        </div>
+      </div>
 
       {/* Active Kinship Bar + Mom's Side / Dad's Side Filter */}
       {mePerson && (

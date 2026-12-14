@@ -1,12 +1,12 @@
 import type { PersonNode, UnionNode } from "./types";
 
 /** Fixed game-style tile dimensions with guaranteed corridor gutters around cards. */
-export const TILE_WIDTH = 248;
-export const TILE_HEIGHT = 196;
+export const TILE_WIDTH = 260;
+export const TILE_HEIGHT = 224;
 export const CARD_WIDTH = 196;
 export const CARD_HEIGHT = 88;
-export const CARD_OFFSET_X = (TILE_WIDTH - CARD_WIDTH) / 2; // 26px left/right padding
-export const CARD_OFFSET_Y = 48; // 48px top padding, 60px bottom padding (= 108px gutter between rows)
+export const CARD_OFFSET_X = (TILE_WIDTH - CARD_WIDTH) / 2; // 32px left/right padding (64px gap)
+export const CARD_OFFSET_Y = 52; // 52px top padding, 84px bottom padding (= 136px gutter between rows)
 export const UNION_HUB_SIZE = 18;
 
 export interface TileCoord {

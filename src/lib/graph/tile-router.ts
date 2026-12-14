@@ -149,14 +149,34 @@ export function routeUnionToChildEdge(
   const ty = childPos.y;
 
   const ignored = new Set<string>([childId]);
-  // Solo-parent union ends around unionRow*196 + 176; next row cards start at +244 -> [186..234] gives 16px separated tracks
-  const minTrackY = Math.max(sy + 10, unionRow * TILE_HEIGHT + 186);
-  const maxTrackY = (unionRow + 1) * TILE_HEIGHT + 36; // 12px above next-row card top (+48)
-  const trackStep = 16;
+  // Compact unknown-parent sibling hub positioned just above its children
+  if (ty > sy && ty - sy <= 48 && Math.abs(childRow - unionRow) <= 1) {
+    const midSibY = sy + Math.round((ty - sy) / 2) + ((laneIdx % 3) - 1) * 5;
+    const siblingBus: Waypoint[] =
+      Math.abs(sx - tx) < 1
+        ? [
+            { x: sx, y: sy },
+            { x: tx, y: ty },
+          ]
+        : [
+            { x: sx, y: sy },
+            { x: sx, y: midSibY },
+            { x: tx, y: midSibY },
+            { x: tx, y: ty },
+          ];
+    if (!pathHitsAnyBox(siblingBus, obstacles, ignored)) {
+      return siblingBus;
+    }
+  }
+
+  // Solo-parent union ends at unionRow*224 + 180; next row cards start at +276 -> [194..262] gives 24px separated tracks
+  const minTrackY = Math.max(sy + 12, unionRow * TILE_HEIGHT + 194);
+  const maxTrackY = (unionRow + 1) * TILE_HEIGHT + 40; // 12px above next-row card top (+52)
+  const trackStep = 24;
   const desiredY = separateLines
     ? minTrackY + (laneIdx % 4) * trackStep
-    : unionRow * TILE_HEIGHT + 206;
-  const exitY = Math.min(maxTrackY, Math.max(sy + 10, desiredY));
+    : unionRow * TILE_HEIGHT + 224;
+  const exitY = Math.min(maxTrackY, Math.max(sy + 12, desiredY));
 
   // Fast 1-generation orthogonal bus route
   if (childRow === unionRow + 1 || (ty > sy && Math.abs(childRow - unionRow) <= 1)) {
@@ -196,7 +216,7 @@ export function routeUnionToChildEdge(
 
   for (const colBoundary of candidateCols) {
     const usedCount = verticalUsage.get(colBoundary) ?? 0;
-    const vOffset = separateLines ? ((usedCount % 5) - 2) * 5 : 0;
+    const vOffset = separateLines ? ((usedCount % 4) - 1.5) * 14 : 0;
     const cx = colBoundary * TILE_WIDTH + vOffset;
 
     const routed: Waypoint[] = [

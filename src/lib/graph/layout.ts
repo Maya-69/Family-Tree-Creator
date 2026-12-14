@@ -6,6 +6,10 @@ import {
   isUnnamedNode,
   resolveDisplayTitle,
 } from "./labels";
+import {
+  computeBilateralPartition,
+  type BilateralSide,
+} from "./lineage-partition";
 import { normalizeName } from "./matcher";
 import {
   assignTileGrid,
@@ -45,6 +49,7 @@ export interface PersonFlowData extends Record<string, unknown> {
   resolvedName: string;
   isUnnamed: boolean;
   branchColor: string;
+  lineageSide?: BilateralSide;
   generation: number;
   isMe: boolean;
   isHighlighted: boolean;
@@ -267,9 +272,12 @@ export interface LayoutOptions {
   kinshipLang?: KinshipLanguage;
   /** When true (default), separate horizontal union tracks so parent wires don't overlap. */
   separateLines?: boolean;
+  /** Optional anchor person ID to partition Dad's side (left/blue) vs Mom's side (right/rose). */
+  bilateralAnchorId?: string | null;
   sidePriority?: Map<string, number>;
   comparePartners?: (aId: string, bId: string) => number;
   customColors?: Map<string, string>;
+  lineageSides?: Map<string, BilateralSide>;
   nodePositionOverrides?: Record<string, { x: number; y: number }>;
   edgeWaypointOverrides?: Record<string, Waypoint[]>;
 }
@@ -301,13 +309,26 @@ export async function buildTreeLayout(
     .filter((u) => u.partnerIds.length > 0 || u.childIds.length > 0);
 
   const generations = assignGenerations(persons, unions);
+  const partition = options.bilateralAnchorId
+    ? computeBilateralPartition(graph, options.bilateralAnchorId)
+    : null;
   const colors =
-    options.customColors ?? assignBranchColors(persons, unions, generations);
+    options.customColors ??
+    partition?.colors ??
+    assignBranchColors(persons, unions, generations);
+  const sidePriority = options.sidePriority ?? partition?.sidePriority;
+  const lineageSides = options.lineageSides ?? partition?.sides;
+  const comparePartners =
+    options.comparePartners ??
+    (sidePriority
+      ? (aId: string, bId: string) =>
+          (sidePriority.get(aId) ?? 0) - (sidePriority.get(bId) ?? 0)
+      : undefined);
   const duplicateNames = getDuplicateNameSet(graph.persons);
 
   const { grid } = assignTileGrid(persons, unions, generations, {
-    sidePriority: options.sidePriority,
-    comparePartners: options.comparePartners,
+    sidePriority,
+    comparePartners,
   });
 
   const flowNodes: Node<PersonFlowData | UnionFlowData | GenerationFlowData>[] = [];
@@ -348,6 +369,7 @@ export async function buildTreeLayout(
         resolvedName,
         isUnnamed,
         branchColor: colors.get(person.id) ?? BRANCH_PALETTE[0],
+        lineageSide: lineageSides?.get(person.id),
         generation: entry.row,
         isMe: options.meId === person.id,
         isHighlighted: options.highlightedId === person.id,
@@ -413,7 +435,7 @@ export async function buildTreeLayout(
             UNION_NODE_SIZE / 2;
         } else {
           // Place hub cleanly in the corridor right beside the right-side partner card
-          ux = rightPos.x - 26 - UNION_NODE_SIZE / 2;
+          ux = rightPos.x - 32 - UNION_NODE_SIZE / 2;
         }
         uy =
           Math.min(leftPos.y, rightPos.y) +
