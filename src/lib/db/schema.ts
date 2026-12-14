@@ -9,6 +9,7 @@ import {
   timestamp,
   uuid,
 } from "drizzle-orm/pg-core";
+import type { TreeLayoutOverrides } from "@/lib/graph/types";
 
 export const creatorAccounts = pgTable("creator_accounts", {
   id: uuid("id").defaultRandom().primaryKey(),
@@ -26,6 +27,10 @@ export const trees = pgTable("trees", {
     onDelete: "set null",
   }),
   encryptedTokens: text("encrypted_tokens"),
+  layoutOverrides: jsonb("layout_overrides")
+    .$type<TreeLayoutOverrides>()
+    .default({ nodes: {}, edges: {} })
+    .notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
 

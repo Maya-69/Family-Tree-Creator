@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   Background,
@@ -11,13 +11,16 @@ import {
   useReactFlow,
   type Edge,
   type Node,
+  type OnNodesChange,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import {
   GitMerge,
   Globe,
   Layers,
+  Move,
   Plus,
+  RotateCcw,
   Search,
   Share2,
   Sparkles,
@@ -44,6 +47,8 @@ import type {
   AnchorRelationType,
   GenderOption,
   PersonNode as PersonModel,
+  TreeLayoutOverrides,
+  WaypointCoord,
 } from "@/lib/graph/types";
 import { FloatingTray } from "./FloatingTray";
 import { GenerationNode } from "./GenerationNode";
@@ -93,6 +98,9 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
   const [trayOpen, setTrayOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(false);
+  const [editWiresMode, setEditWiresMode] = useState(false);
+  const [layoutSaving, setLayoutSaving] = useState(false);
+  const suppressFitViewRef = useRef(false);
 
   const [layoutState, setLayoutState] = useState<{
     key: string;
@@ -142,7 +150,131 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
   const effectiveBilateralAnchorId =
     splitAnchorMode === "me" && meId ? meId : bundle.graph.rootPersonId;
 
-  const layoutKey = `${bundle.graph.persons.length}:${bundle.graph.unions.length}:${bundle.graph.persons.map((p) => p.displayName).join(",")}:${activeCluster?.componentId ?? ""}:${meId ?? ""}:${kinshipLang}:${separateLines ? 1 : 0}:${splitAnchorMode}:${effectiveBilateralAnchorId ?? ""}:${lineageFilter}:${selectedPersonId ?? ""}`;
+  const layoutOverrides = useMemo<TreeLayoutOverrides>(
+    () => bundle.graph.layoutOverrides ?? { nodes: {}, edges: {} },
+    [bundle.graph.layoutOverrides]
+  );
+
+  const hasCustomLayout =
+    Object.keys(layoutOverrides.nodes).length > 0 ||
+    Object.keys(layoutOverrides.edges).length > 0;
+
+  const overridesKey = useMemo(
+    () =>
+      JSON.stringify({
+        nodes: Object.entries(layoutOverrides.nodes).sort(([a], [b]) =>
+          a.localeCompare(b)
+        ),
+        edges: Object.entries(layoutOverrides.edges).sort(([a], [b]) =>
+          a.localeCompare(b)
+        ),
+      }),
+    [layoutOverrides]
+  );
+
+  const canEditWires = bundle.role === "admin" && editWiresMode;
+
+  const persistLayoutOverrides = useCallback(
+    async (nextOverrides: TreeLayoutOverrides) => {
+      if (bundle.role !== "admin") return;
+      suppressFitViewRef.current = true;
+      setBundle((prev) => ({
+        ...prev,
+        graph: {
+          ...prev.graph,
+          layoutOverrides: nextOverrides,
+        },
+      }));
+      setLayoutSaving(true);
+      try {
+        const res = await fetch(`/api/trees/${token}/review`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "save_layout_overrides",
+            layoutOverrides: nextOverrides,
+          }),
+        });
+        if (!res.ok) {
+          await refreshBundle();
+        }
+      } finally {
+        setLayoutSaving(false);
+      }
+    },
+    [bundle.role, token, refreshBundle]
+  );
+
+  const handleCommitWaypoints = useCallback(
+    (edgeId: string, waypoints: WaypointCoord[]) => {
+      if (bundle.role !== "admin") return;
+      void persistLayoutOverrides({
+        nodes: layoutOverrides.nodes,
+        edges: {
+          ...layoutOverrides.edges,
+          [edgeId]: waypoints,
+        },
+      });
+    },
+    [bundle.role, layoutOverrides, persistLayoutOverrides]
+  );
+
+  const handleResetEdge = useCallback(
+    (edgeId: string) => {
+      if (bundle.role !== "admin") return;
+      if (!layoutOverrides.edges[edgeId]) return;
+      const nextEdges = { ...layoutOverrides.edges };
+      delete nextEdges[edgeId];
+      void persistLayoutOverrides({
+        nodes: layoutOverrides.nodes,
+        edges: nextEdges,
+      });
+    },
+    [bundle.role, layoutOverrides, persistLayoutOverrides]
+  );
+
+  const handleResetAllLayout = useCallback(async () => {
+    if (bundle.role !== "admin") return;
+    setBundle((prev) => ({
+      ...prev,
+      graph: {
+        ...prev.graph,
+        layoutOverrides: { nodes: {}, edges: {} },
+      },
+    }));
+    setLayoutSaving(true);
+    try {
+      const res = await fetch(`/api/trees/${token}/review`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "reset_layout_overrides" }),
+      });
+      if (!res.ok) {
+        await refreshBundle();
+      }
+    } finally {
+      setLayoutSaving(false);
+    }
+  }, [bundle.role, token, refreshBundle]);
+
+  const handleNodesChange: OnNodesChange<
+    Node<PersonFlowData | UnionFlowData | GenerationFlowData>
+  > = useCallback(
+    (changes) => {
+      if (bundle.role !== "admin") return;
+      setLayoutState((prev) =>
+        prev
+          ? {
+              ...prev,
+              nodes: changes.applyTo(prev.nodes),
+            }
+          : prev
+      );
+    },
+    [bundle.role]
+  );
+
+  const layoutKey = `${bundle.graph.persons.length}:${bundle.graph.unions.length}:${bundle.graph.persons.map((p) => p.displayName).join(",")}:${activeCluster?.componentId ?? ""}:${meId ?? ""}:${kinshipLang}:${separateLines ? 1 : 0}:${splitAnchorMode}:${effectiveBilateralAnchorId ?? ""}:${lineageFilter}:${selectedPersonId ?? ""}:${overridesKey}:${canEditWires ? 1 : 0}`;
   const layoutLoading = layoutState?.key !== layoutKey;
   const nodes = layoutState?.nodes ?? [];
   const edges = layoutState?.edges ?? [];
@@ -162,6 +294,11 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
       kinshipLang,
       separateLines,
       bilateralAnchorId: effectiveBilateralAnchorId,
+      nodePositionOverrides: layoutOverrides.nodes,
+      edgeWaypointOverrides: layoutOverrides.edges,
+      canEditWires,
+      onCommitWaypoints: handleCommitWaypoints,
+      onResetEdge: handleResetEdge,
     })
       .then((res) => {
         if (cancelled) return;
@@ -170,9 +307,13 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
           nodes: res.nodes,
           edges: res.edges,
         });
-        requestAnimationFrame(() => {
-          fitView({ padding: 0.3, duration: 350 });
-        });
+        if (suppressFitViewRef.current) {
+          suppressFitViewRef.current = false;
+        } else {
+          requestAnimationFrame(() => {
+            fitView({ padding: 0.3, duration: 350 });
+          });
+        }
       })
       .catch(() => {
         if (!cancelled) {
@@ -197,6 +338,10 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
     kinshipLang,
     separateLines,
     effectiveBilateralAnchorId,
+    layoutOverrides,
+    canEditWires,
+    handleCommitWaypoints,
+    handleResetEdge,
     layoutKey,
     fitView,
   ]);
@@ -432,6 +577,42 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
             </button>
 
             {bundle.role === "admin" && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setEditWiresMode((v) => !v)}
+                  title={
+                    editWiresMode
+                      ? "Hide wire drag handles (cards stay draggable)"
+                      : "Show wire handles so you can move connections (double-click a handle to reset)"
+                  }
+                  className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-2 text-xs font-semibold transition ${
+                    editWiresMode
+                      ? "border-amber-400 bg-amber-50 text-amber-900 shadow-2xs"
+                      : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                  }`}
+                >
+                  <Move className="h-3.5 w-3.5" />
+                  <span className="hidden lg:inline">
+                    {editWiresMode ? "Editing Wires" : "Edit Wires"}
+                  </span>
+                </button>
+                {hasCustomLayout && (
+                  <button
+                    type="button"
+                    onClick={() => void handleResetAllLayout()}
+                    disabled={layoutSaving}
+                    title="Reset all custom card and wire positions back to automatic tile layout"
+                    className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span className="hidden lg:inline">Reset Layout</span>
+                  </button>
+                )}
+              </>
+            )}
+
+            {bundle.role === "admin" && (
               <button
                 type="button"
                 onClick={() => setReviewOpen(true)}
@@ -490,7 +671,16 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
           </span>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-2">
+          {bundle.role === "admin" && (
+            <span className="hidden text-[10px] font-medium text-slate-500 xl:inline">
+              {layoutSaving
+                ? "Saving layout..."
+                : editWiresMode
+                  ? "Drag wire handles to move · Double-click handle to reset"
+                  : "Admin: Drag cards anytime · Toggle Edit Wires for connections"}
+            </span>
+          )}
           <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
             Split around:
           </span>
@@ -588,6 +778,25 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
           nodeTypes={nodeTypes}
           edgeTypes={edgeTypes}
           className="bg-[#FAF8F3]"
+          nodesDraggable={bundle.role === "admin"}
+          nodeDragThreshold={6}
+          onNodesChange={handleNodesChange}
+          onNodeDragStop={(_event, node) => {
+            if (bundle.role !== "admin" || node.type !== "personNode") return;
+            const snappedX = Math.round(node.position.x / 16) * 16;
+            const snappedY = Math.round(node.position.y / 16) * 16;
+            const existing = layoutOverrides.nodes[node.id];
+            if (existing && existing.x === snappedX && existing.y === snappedY) {
+              return;
+            }
+            void persistLayoutOverrides({
+              nodes: {
+                ...layoutOverrides.nodes,
+                [node.id]: { x: snappedX, y: snappedY },
+              },
+              edges: layoutOverrides.edges,
+            });
+          }}
           onNodeClick={(_event, node) => {
             if (node.type === "personNode") {
               setSelectedPersonId(node.id);

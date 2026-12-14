@@ -101,10 +101,19 @@ export function routePartnerEdge(
   const sy = personPos.y + CARD_HEIGHT / 2;
   const sx = handleSide === "right" ? personPos.x + CARD_WIDTH : personPos.x;
   const tx = sx <= uMidX ? uxLeft : uxRight;
-  const direct: Waypoint[] = [
-    { x: sx, y: sy },
-    { x: tx, y: uMidY },
-  ];
+  const midX = Math.round((sx + tx) / 2);
+  const direct: Waypoint[] =
+    Math.abs(sy - uMidY) <= 4
+      ? [
+          { x: sx, y: sy },
+          { x: tx, y: uMidY },
+        ]
+      : [
+          { x: sx, y: sy },
+          { x: midX, y: sy },
+          { x: midX, y: uMidY },
+          { x: tx, y: uMidY },
+        ];
 
   if (!pathHitsAnyBox(direct, obstacles, new Set([personId]))) {
     return direct;

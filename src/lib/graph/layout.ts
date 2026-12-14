@@ -280,6 +280,9 @@ export interface LayoutOptions {
   lineageSides?: Map<string, BilateralSide>;
   nodePositionOverrides?: Record<string, { x: number; y: number }>;
   edgeWaypointOverrides?: Record<string, Waypoint[]>;
+  canEditWires?: boolean;
+  onCommitWaypoints?: (edgeId: string, waypoints: Waypoint[]) => void;
+  onResetEdge?: (edgeId: string) => void;
 }
 
 /**
@@ -335,6 +338,11 @@ export async function buildTreeLayout(
   const flowEdges: Edge[] = [];
   const personPos = new Map<string, { x: number; y: number }>();
 
+  const nodeOverrides =
+    options.nodePositionOverrides ?? graph.layoutOverrides?.nodes;
+  const edgeOverrides =
+    options.edgeWaypointOverrides ?? graph.layoutOverrides?.edges;
+
   let minGridCol = 0;
   let maxGridCol = 0;
 
@@ -343,7 +351,7 @@ export async function buildTreeLayout(
     maxGridCol = Math.max(maxGridCol, entry.col);
 
     const basePos = tileToPersonPos(entry.col, entry.row);
-    const override = options.nodePositionOverrides?.[entry.personId];
+    const override = nodeOverrides?.[entry.personId];
     const pos = override ?? basePos;
     personPos.set(entry.personId, pos);
 
@@ -438,7 +446,7 @@ export async function buildTreeLayout(
           ux = rightPos.x - 32 - UNION_NODE_SIZE / 2;
         }
         uy =
-          Math.min(leftPos.y, rightPos.y) +
+          (leftPos.y + rightPos.y) / 2 +
           PERSON_CARD_HEIGHT / 2 -
           UNION_NODE_SIZE / 2;
 
@@ -501,6 +509,7 @@ export async function buildTreeLayout(
       id: u.id,
       type: "unionNode",
       position: uPos,
+      draggable: false,
       data: {
         union: u,
         branchColor: unionColor,
@@ -513,7 +522,7 @@ export async function buildTreeLayout(
       const rightEdgeId = `e_${rightPerson}_${u.id}`;
 
       const leftWaypoints =
-        options.edgeWaypointOverrides?.[leftEdgeId] ??
+        edgeOverrides?.[leftEdgeId] ??
         routePartnerEdge(
           leftPerson,
           personPos.get(leftPerson)!,
@@ -523,7 +532,7 @@ export async function buildTreeLayout(
           partnerLaneCounter++
         );
       const rightWaypoints =
-        options.edgeWaypointOverrides?.[rightEdgeId] ??
+        edgeOverrides?.[rightEdgeId] ??
         routePartnerEdge(
           rightPerson,
           personPos.get(rightPerson)!,
@@ -540,7 +549,13 @@ export async function buildTreeLayout(
         target: u.id,
         targetHandle: "left",
         type: "tile",
-        data: { waypoints: leftWaypoints },
+        data: {
+          waypoints: leftWaypoints,
+          hasCustomWaypoints: Boolean(edgeOverrides?.[leftEdgeId]),
+          canEditWires: options.canEditWires,
+          onCommitWaypoints: options.onCommitWaypoints,
+          onResetEdge: options.onResetEdge,
+        },
         style: { stroke: unionColor, strokeWidth: 2.5 },
       });
 
@@ -551,14 +566,20 @@ export async function buildTreeLayout(
         target: u.id,
         targetHandle: "right",
         type: "tile",
-        data: { waypoints: rightWaypoints },
+        data: {
+          waypoints: rightWaypoints,
+          hasCustomWaypoints: Boolean(edgeOverrides?.[rightEdgeId]),
+          canEditWires: options.canEditWires,
+          onCommitWaypoints: options.onCommitWaypoints,
+          onResetEdge: options.onResetEdge,
+        },
         style: { stroke: unionColor, strokeWidth: 2.5 },
       });
     } else if (ul.soloParentId) {
       const p1 = ul.soloParentId;
       const soloEdgeId = `e_${p1}_${u.id}`;
       const waypoints =
-        options.edgeWaypointOverrides?.[soloEdgeId] ??
+        edgeOverrides?.[soloEdgeId] ??
         routePartnerEdge(
           p1,
           personPos.get(p1)!,
@@ -574,7 +595,13 @@ export async function buildTreeLayout(
         target: u.id,
         targetHandle: "top",
         type: "tile",
-        data: { waypoints },
+        data: {
+          waypoints,
+          hasCustomWaypoints: Boolean(edgeOverrides?.[soloEdgeId]),
+          canEditWires: options.canEditWires,
+          onCommitWaypoints: options.onCommitWaypoints,
+          onResetEdge: options.onResetEdge,
+        },
         style: { stroke: unionColor, strokeWidth: 2.2 },
       });
     }
@@ -588,7 +615,7 @@ export async function buildTreeLayout(
       const cRow = grid.getCoord(cId)?.row ?? generations.get(cId) ?? unionRow + 1;
       const edgeId = `e_${u.id}_${cId}`;
       const waypoints =
-        options.edgeWaypointOverrides?.[edgeId] ??
+        edgeOverrides?.[edgeId] ??
         routeUnionToChildEdge(
           uPos,
           cId,
@@ -610,7 +637,13 @@ export async function buildTreeLayout(
         target: cId,
         targetHandle: "top",
         type: "tile",
-        data: { waypoints },
+        data: {
+          waypoints,
+          hasCustomWaypoints: Boolean(edgeOverrides?.[edgeId]),
+          canEditWires: options.canEditWires,
+          onCommitWaypoints: options.onCommitWaypoints,
+          onResetEdge: options.onResetEdge,
+        },
         style: { stroke: colors.get(cId) ?? unionColor, strokeWidth: 2.2 },
       });
     }

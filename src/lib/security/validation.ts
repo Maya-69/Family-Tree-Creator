@@ -157,4 +157,30 @@ export const adminReviewActionSchema = z.discriminatedUnion("action", [
     personId: z.string().trim().min(1),
     mode: z.enum(["single", "cascade"]).default("single"),
   }),
+  z.object({
+    action: z.literal("save_layout_overrides"),
+    layoutOverrides: z.object({
+      nodes: z.record(
+        z.string().min(1).max(80),
+        z.object({
+          x: z.number().finite().min(-50000).max(50000),
+          y: z.number().finite().min(-50000).max(50000),
+        })
+      ),
+      edges: z.record(
+        z.string().min(1).max(160),
+        z
+          .array(
+            z.object({
+              x: z.number().finite().min(-50000).max(50000),
+              y: z.number().finite().min(-50000).max(50000),
+            })
+          )
+          .max(16)
+      ),
+    }),
+  }),
+  z.object({
+    action: z.literal("reset_layout_overrides"),
+  }),
 ]);

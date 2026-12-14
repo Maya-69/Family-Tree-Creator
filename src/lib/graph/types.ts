@@ -53,12 +53,23 @@ export interface SubmissionRecord {
   createdAt: string;
 }
 
+export interface WaypointCoord {
+  x: number;
+  y: number;
+}
+
+export interface TreeLayoutOverrides {
+  nodes: Record<string, WaypointCoord>;
+  edges: Record<string, WaypointCoord[]>;
+}
+
 export interface GraphState {
   treeId: string;
   title: string;
   rootPersonId: string | null;
   persons: PersonNode[];
   unions: UnionNode[];
+  layoutOverrides?: TreeLayoutOverrides;
 }
 
 export interface ComponentCluster {

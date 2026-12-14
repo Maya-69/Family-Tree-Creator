@@ -817,6 +817,7 @@ async function loadPostgresGraph(treeId: string): Promise<{
     treeId: treeRow.id,
     title: treeRow.title,
     rootPersonId: treeRow.rootPersonId,
+    layoutOverrides: treeRow.layoutOverrides ?? { nodes: {}, edges: {} },
     persons: personRows.map((p) => ({
       id: p.id,
       treeId: p.treeId,
@@ -1250,6 +1251,18 @@ export async function performAdminReview(
       writeLocalStore(store);
       return;
     }
+
+    if (action.action === "save_layout_overrides") {
+      record.graph.layoutOverrides = action.layoutOverrides;
+      writeLocalStore(store);
+      return;
+    }
+
+    if (action.action === "reset_layout_overrides") {
+      record.graph.layoutOverrides = { nodes: {}, edges: {} };
+      writeLocalStore(store);
+      return;
+    }
   }
 
   const loaded = await loadPostgresGraph(treeId);
@@ -1477,6 +1490,22 @@ export async function performAdminReview(
     });
 
     await removeStoredAvatars(removedPersons.map((p) => p.photoUrl));
+    return;
+  }
+
+  if (action.action === "save_layout_overrides") {
+    await db!
+      .update(trees)
+      .set({ layoutOverrides: action.layoutOverrides })
+      .where(eq(trees.id, treeId));
+    return;
+  }
+
+  if (action.action === "reset_layout_overrides") {
+    await db!
+      .update(trees)
+      .set({ layoutOverrides: { nodes: {}, edges: {} } })
+      .where(eq(trees.id, treeId));
   }
 }
 

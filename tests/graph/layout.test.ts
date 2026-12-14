@@ -246,4 +246,68 @@ describe("buildTreeLayout", () => {
     const c2 = (compact.edges.find((e) => e.id === "e_u_gp2_dad")?.data as { waypoints?: Waypoint[] })?.waypoints;
     expect(c1![1].y).toBe(c2![1].y);
   });
+
+  it("applies admin nodePositionOverrides, edgeWaypointOverrides, and canEditWires cleanly", async () => {
+    const graph: GraphState = {
+      treeId: "t5",
+      title: "Admin Overrides",
+      rootPersonId: "dad",
+      persons: [
+        { id: "dad", treeId: "t5", displayName: "Dad", birthYear: 1968, gender: "male", bio: null, photoUrl: null, isLiving: true },
+        { id: "mom", treeId: "t5", displayName: "Mom", birthYear: 1970, gender: "female", bio: null, photoUrl: null, isLiving: true },
+        { id: "k1", treeId: "t5", displayName: "Kid", birthYear: 1998, gender: "female", bio: null, photoUrl: null, isLiving: true },
+      ],
+      unions: [
+        { id: "u_dm", treeId: "t5", unionType: "marriage", startYear: 1995, partnerIds: ["dad", "mom"], childIds: ["k1"] },
+      ],
+    };
+
+    const customWaypoints: Waypoint[] = [
+      { x: 160, y: 120 },
+      { x: 160, y: 240 },
+      { x: 320, y: 240 },
+      { x: 320, y: 312 },
+    ];
+
+    const adminLayout = await buildTreeLayout(graph, {
+      nodePositionOverrides: { mom: { x: 480, y: 144 } },
+      edgeWaypointOverrides: { e_u_dm_k1: customWaypoints },
+      canEditWires: true,
+    });
+
+    const momNode = adminLayout.nodes.find((n) => n.id === "mom")!;
+    const unionNode = adminLayout.nodes.find((n) => n.id === "u_dm")!;
+    expect(momNode.position).toEqual({ x: 480, y: 144 });
+    expect(unionNode.draggable).toBe(false);
+
+    // Partner wire to moved Mom (offset Y) must use orthogonal dogleg (>=4 waypoints)
+    const momWire = adminLayout.edges.find((e) => e.id === "e_mom_u_dm");
+    const momWps = (momWire?.data as { waypoints?: Waypoint[]; canEditWires?: boolean } | undefined);
+    expect(momWps?.canEditWires).toBe(true);
+    expect(momWps?.waypoints?.length).toBeGreaterThanOrEqual(4);
+
+    // Child wire uses the admin custom waypoints and marks hasCustomWaypoints=true
+    const kidWire = adminLayout.edges.find((e) => e.id === "e_u_dm_k1");
+    const kidData = kidWire?.data as {
+      waypoints?: Waypoint[];
+      hasCustomWaypoints?: boolean;
+      canEditWires?: boolean;
+    };
+    expect(kidData.waypoints).toEqual(customWaypoints);
+    expect(kidData.hasCustomWaypoints).toBe(true);
+    expect(kidData.canEditWires).toBe(true);
+
+    // Viewer/Contributor gets exact same custom geometry with canEditWires=false
+    const viewerLayout = await buildTreeLayout(graph, {
+      nodePositionOverrides: { mom: { x: 480, y: 144 } },
+      edgeWaypointOverrides: { e_u_dm_k1: customWaypoints },
+      canEditWires: false,
+    });
+    const viewerKidData = viewerLayout.edges.find((e) => e.id === "e_u_dm_k1")?.data as {
+      canEditWires?: boolean;
+      hasCustomWaypoints?: boolean;
+    };
+    expect(viewerKidData.canEditWires).toBe(false);
+    expect(viewerKidData.hasCustomWaypoints).toBe(true);
+  });
 });
