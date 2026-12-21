@@ -1,6 +1,9 @@
 import { NextResponse } from "next/server";
 import { resolveInviteToken, submitBranch } from "@/lib/db/repository";
-import { checkRateLimit, getClientIp } from "@/lib/security/rate-limit";
+import {
+  checkRateLimitDistributed,
+  getClientIp,
+} from "@/lib/security/rate-limit";
 import { contributorSubmissionSchema } from "@/lib/security/validation";
 
 export async function POST(
@@ -21,7 +24,7 @@ export async function POST(
   }
 
   const ip = getClientIp(request.headers);
-  const rate = checkRateLimit(
+  const rate = await checkRateLimitDistributed(
     `submit:${resolved.treeId}:${ip}`,
     30,
     15 * 60 * 1000

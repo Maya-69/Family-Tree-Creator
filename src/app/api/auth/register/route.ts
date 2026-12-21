@@ -5,12 +5,19 @@ import {
   sessionCookieOptions,
   signSessionToken,
 } from "@/lib/security/auth";
-import { checkRateLimit, getClientIp } from "@/lib/security/rate-limit";
+import {
+  checkRateLimitDistributed,
+  getClientIp,
+} from "@/lib/security/rate-limit";
 import { registerAccountSchema } from "@/lib/security/validation";
 
 export async function POST(request: Request) {
   const ip = getClientIp(request.headers);
-  const rate = checkRateLimit(`auth_register:${ip}`, 10, 15 * 60 * 1000);
+  const rate = await checkRateLimitDistributed(
+    `auth_register:${ip}`,
+    10,
+    15 * 60 * 1000
+  );
   if (!rate.allowed) {
     return NextResponse.json(
       { error: "Too many registration attempts. Please try again shortly." },

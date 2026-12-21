@@ -3,6 +3,7 @@ import Link from "next/link";
 import { ArrowLeft, TreePine } from "lucide-react";
 import { JoinForm } from "@/components/submit/JoinForm";
 import { getTreeBundle, resolveInviteToken } from "@/lib/db/repository";
+import { withMediaToken } from "@/lib/security/media-url";
 
 export const dynamic = "force-dynamic";
 
@@ -75,7 +76,11 @@ export default async function JoinTreePage({
           token={token}
           treeTitle={bundle.graph.title}
           rootPersonId={bundle.graph.rootPersonId}
-          existingPersons={bundle.graph.persons}
+          existingPersons={bundle.graph.persons.map((p) =>
+            p.photoUrl
+              ? { ...p, photoUrl: withMediaToken(p.photoUrl, bundle.mediaToken) }
+              : p
+          )}
           existingUnions={bundle.graph.unions}
         />
       </div>

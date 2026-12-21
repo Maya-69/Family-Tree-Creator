@@ -2,14 +2,23 @@ import crypto from "node:crypto";
 import { cookies } from "next/headers";
 
 export const SESSION_COOKIE_NAME = "kinweave_session";
+export const MEDIA_COOKIE_NAME = "kinweave_media";
 const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days
+const UPLOAD_TICKET_TTL_SECONDS = 15 * 60; // 15 minutes
+const MEDIA_COOKIE_TTL_SECONDS = 7 * 24 * 60 * 60; // 7 days
 
 function getServerSecret(): string {
-  return (
-    process.env.SESSION_SECRET ||
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    "kinweave-local-dev-secret-change-in-prod"
-  );
+  const configured =
+    process.env.SESSION_SECRET || process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (configured && configured.trim().length > 0) {
+    return configured.trim();
+  }
+  if (process.env.NODE_ENV === "production") {
+    throw new Error(
+      "Missing SESSION_SECRET or SUPABASE_SERVICE_ROLE_KEY in production environment."
+    );
+  }
+  return "kinweave-local-dev-secret-change-in-prod";
 }
 
 function deriveKey(purpose: string): Buffer {
@@ -150,6 +159,178 @@ export function decryptTreeTokens(payload: string | null | undefined): TreeToken
       decipher.final(),
     ]);
     return JSON.parse(decrypted.toString("utf8")) as TreeTokenSet;
+  } catch {
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Short-lived Upload Ticket (for anonymous pre-tree avatar upload)
+// ---------------------------------------------------------------------------
+
+export function createUploadTicket(): string {
+  const payload = {
+    scope: "new-tree-upload",
+    nonce: crypto.randomBytes(12).toString("base64url"),
+    exp: Math.floor(Date.now() / 1000) + UPLOAD_TICKET_TTL_SECONDS,
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  const sig = crypto
+    .createHmac("sha256", deriveKey("upload-ticket"))
+    .update(encoded, "utf8")
+    .digest("base64url");
+  return `${encoded}.${sig}`;
+}
+
+export function verifyUploadTicket(ticket: string | null | undefined): boolean {
+  if (!ticket || typeof ticket !== "string") return false;
+  const parts = ticket.split(".");
+  if (parts.length !== 2) return false;
+  const [encoded, sig] = parts;
+  if (!encoded || !sig) return false;
+
+  const expectedSig = crypto
+    .createHmac("sha256", deriveKey("upload-ticket"))
+    .update(encoded, "utf8")
+    .digest("base64url");
+  const sigBuf = Buffer.from(sig, "utf8");
+  const expBuf = Buffer.from(expectedSig, "utf8");
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return false;
+  }
+
+  try {
+    const parsed = JSON.parse(
+      Buffer.from(encoded, "base64url").toString("utf8")
+    ) as { scope?: string; exp?: number };
+    return (
+      parsed.scope === "new-tree-upload" &&
+      typeof parsed.exp === "number" &&
+      parsed.exp >= Math.floor(Date.now() / 1000)
+    );
+  } catch {
+    return false;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Tree-Scoped Media Access Cookie & Short-Lived Media Token
+// ---------------------------------------------------------------------------
+
+export interface MediaAccessGrants {
+  treeIds: string[];
+  filenames: string[];
+}
+
+export function signMediaAccessCookie(grants: MediaAccessGrants): string {
+  const payload = {
+    treeIds: [...new Set(grants.treeIds)].slice(-20),
+    filenames: [...new Set(grants.filenames)].slice(-10),
+    exp: Math.floor(Date.now() / 1000) + MEDIA_COOKIE_TTL_SECONDS,
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  const sig = crypto
+    .createHmac("sha256", deriveKey("media-cookie"))
+    .update(encoded, "utf8")
+    .digest("base64url");
+  return `${encoded}.${sig}`;
+}
+
+export function verifyMediaAccessCookie(
+  rawCookie: string | null | undefined
+): MediaAccessGrants {
+  if (!rawCookie) return { treeIds: [], filenames: [] };
+  const parts = rawCookie.split(".");
+  if (parts.length !== 2) return { treeIds: [], filenames: [] };
+  const [encoded, sig] = parts;
+  if (!encoded || !sig) return { treeIds: [], filenames: [] };
+
+  const expectedSig = crypto
+    .createHmac("sha256", deriveKey("media-cookie"))
+    .update(encoded, "utf8")
+    .digest("base64url");
+  const sigBuf = Buffer.from(sig, "utf8");
+  const expBuf = Buffer.from(expectedSig, "utf8");
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return { treeIds: [], filenames: [] };
+  }
+
+  try {
+    const parsed = JSON.parse(
+      Buffer.from(encoded, "base64url").toString("utf8")
+    ) as { treeIds?: unknown; filenames?: unknown; exp?: number };
+    if (!parsed.exp || parsed.exp < Math.floor(Date.now() / 1000)) {
+      return { treeIds: [], filenames: [] };
+    }
+    return {
+      treeIds: Array.isArray(parsed.treeIds)
+        ? parsed.treeIds.filter((x): x is string => typeof x === "string")
+        : [],
+      filenames: Array.isArray(parsed.filenames)
+        ? parsed.filenames.filter((x): x is string => typeof x === "string")
+        : [],
+    };
+  } catch {
+    return { treeIds: [], filenames: [] };
+  }
+}
+
+export async function readMediaAccessGrants(): Promise<MediaAccessGrants> {
+  try {
+    const cookieStore = await cookies();
+    return verifyMediaAccessCookie(cookieStore.get(MEDIA_COOKIE_NAME)?.value);
+  } catch {
+    return { treeIds: [], filenames: [] };
+  }
+}
+
+export function mediaCookieOptions() {
+  return {
+    httpOnly: true,
+    sameSite: "lax" as const,
+    secure: process.env.NODE_ENV === "production",
+    path: "/",
+    maxAge: MEDIA_COOKIE_TTL_SECONDS,
+  };
+}
+
+export function createMediaAccessToken(treeId: string): string {
+  const payload = {
+    treeId,
+    exp: Math.floor(Date.now() / 1000) + 12 * 60 * 60, // 12h
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  const sig = crypto
+    .createHmac("sha256", deriveKey("media-token"))
+    .update(encoded, "utf8")
+    .digest("base64url");
+  return `${encoded}.${sig}`;
+}
+
+export function verifyMediaAccessToken(token: string | null | undefined): string | null {
+  if (!token) return null;
+  const parts = token.split(".");
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
+  if (!encoded || !sig) return null;
+
+  const expectedSig = crypto
+    .createHmac("sha256", deriveKey("media-token"))
+    .update(encoded, "utf8")
+    .digest("base64url");
+  const sigBuf = Buffer.from(sig, "utf8");
+  const expBuf = Buffer.from(expectedSig, "utf8");
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(
+      Buffer.from(encoded, "base64url").toString("utf8")
+    ) as { treeId?: string; exp?: number };
+    if (!parsed.treeId || !parsed.exp) return null;
+    if (parsed.exp < Math.floor(Date.now() / 1000)) return null;
+    return parsed.treeId;
   } catch {
     return null;
   }

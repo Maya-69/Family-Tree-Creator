@@ -1,12 +1,25 @@
 import { NextResponse } from "next/server";
 import { createTree } from "@/lib/db/repository";
-import { getCurrentSessionUser } from "@/lib/security/auth";
-import { checkRateLimit, getClientIp } from "@/lib/security/rate-limit";
+import {
+  MEDIA_COOKIE_NAME,
+  getCurrentSessionUser,
+  mediaCookieOptions,
+  readMediaAccessGrants,
+  signMediaAccessCookie,
+} from "@/lib/security/auth";
+import {
+  checkRateLimitDistributed,
+  getClientIp,
+} from "@/lib/security/rate-limit";
 import { createTreeSchema } from "@/lib/security/validation";
 
 export async function POST(request: Request) {
   const ip = getClientIp(request.headers);
-  const rate = checkRateLimit(`create_tree:${ip}`, 12, 60 * 60 * 1000);
+  const rate = await checkRateLimitDistributed(
+    `create_tree:${ip}`,
+    12,
+    60 * 60 * 1000
+  );
   if (!rate.allowed) {
     return NextResponse.json(
       { error: "Too many trees created from this network. Please try again later." },
@@ -32,10 +45,20 @@ export async function POST(request: Request) {
   try {
     const session = await getCurrentSessionUser();
     const result = await createTree(parsed.data, session?.accountId ?? null);
-    return NextResponse.json(result, {
+    const grants = await readMediaAccessGrants();
+    const res = NextResponse.json(result, {
       status: 201,
       headers: { "Cache-Control": "private, no-store" },
     });
+    res.cookies.set(
+      MEDIA_COOKIE_NAME,
+      signMediaAccessCookie({
+        ...grants,
+        treeIds: [...grants.treeIds, result.treeId],
+      }),
+      mediaCookieOptions()
+    );
+    return res;
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to create tree.";
     return NextResponse.json({ error: message }, { status: 500 });

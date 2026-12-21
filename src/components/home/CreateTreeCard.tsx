@@ -38,8 +38,14 @@ export function CreateTreeCard() {
     setUploading(true);
     setError(null);
     try {
+      const ticketRes = await fetch("/api/uploads/ticket", { cache: "no-store" });
+      const ticketData = await ticketRes.json().catch(() => ({}));
+      if (!ticketRes.ok || typeof ticketData.ticket !== "string") {
+        throw new Error(ticketData.error ?? "Could not start photo upload.");
+      }
       const formData = new FormData();
       formData.append("token", "new-tree");
+      formData.append("uploadTicket", ticketData.ticket);
       formData.append("file", file);
       const res = await fetch("/api/uploads/photo", {
         method: "POST",

@@ -45,6 +45,7 @@ import {
   type UnionFlowData,
 } from "@/lib/graph/layout";
 import { normalizeName, searchPersons } from "@/lib/graph/matcher";
+import { withMediaToken } from "@/lib/security/media-url";
 import type {
   AnchorRelationType,
   GenderOption,
@@ -277,6 +278,18 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
   const edges = layoutState?.edges ?? [];
   const viewportConfig = useMemo(() => computeViewportConfig(nodes), [nodes]);
 
+  const displayGraph = useMemo(() => {
+    if (!bundle.mediaToken) return bundle.graph;
+    return {
+      ...bundle.graph,
+      persons: bundle.graph.persons.map((p) =>
+        p.photoUrl
+          ? { ...p, photoUrl: withMediaToken(p.photoUrl, bundle.mediaToken) }
+          : p
+      ),
+    };
+  }, [bundle.graph, bundle.mediaToken]);
+
   useEffect(() => {
     let cancelled = false;
     const filterSet = activeCluster
@@ -287,7 +300,7 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
       !hasInitialFitRef.current ||
       lastClusterIdRef.current !== currentClusterId;
 
-    buildTreeLayout(bundle.graph, {
+    buildTreeLayout(displayGraph, {
       personIdsFilter: filterSet,
       meId,
       highlightedId: selectedPersonId,
@@ -333,7 +346,7 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
       cancelled = true;
     };
   }, [
-    bundle.graph,
+    displayGraph,
     activeCluster,
     meId,
     selectedPersonId,
@@ -845,7 +858,7 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
         open={trayOpen}
         clusters={bundle.components}
         activeClusterId={activeCluster?.componentId ?? ""}
-        graph={bundle.graph}
+        graph={displayGraph}
         submissions={bundle.submissions}
         role={bundle.role}
         onSelectCluster={(id) => setActiveClusterId(id)}
@@ -884,6 +897,7 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
         key={selectedPerson?.id ?? "none"}
         person={selectedPerson}
         graph={bundle.graph}
+        mediaToken={bundle.mediaToken}
         role={bundle.role}
         meId={meId}
         kinshipLang={kinshipLang}
@@ -1003,7 +1017,7 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
       <ReviewQueueModal
         open={reviewOpen}
         submissions={bundle.submissions}
-        graph={bundle.graph}
+        graph={displayGraph}
         onApproveMerge={async (submissionId, targetPersonId) => {
           await handleAdminAction({
             action: "approve_merge",

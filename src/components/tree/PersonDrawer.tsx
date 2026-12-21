@@ -25,6 +25,7 @@ import {
   resolveDisplayTitle,
 } from "@/lib/graph/labels";
 import { normalizeName } from "@/lib/graph/matcher";
+import { withMediaToken } from "@/lib/security/media-url";
 import type {
   AnchorRelationType,
   GenderOption,
@@ -36,6 +37,7 @@ import type {
 interface PersonDrawerProps {
   person: PersonNode | null;
   graph: GraphState;
+  mediaToken?: string;
   role: InviteRole;
   meId: string | null;
   kinshipLang?: KinshipLanguage;
@@ -71,6 +73,7 @@ interface PersonDrawerProps {
 export function PersonDrawer({
   person,
   graph,
+  mediaToken,
   role,
   meId,
   kinshipLang = "en",
@@ -274,7 +277,7 @@ export function PersonDrawer({
         <div className="flex items-center gap-3">
           {person.photoUrl ? (
             <Image
-              src={person.photoUrl}
+              src={withMediaToken(person.photoUrl, mediaToken) ?? person.photoUrl}
               alt={personTitle}
               width={56}
               height={56}

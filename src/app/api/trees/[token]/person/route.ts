@@ -1,5 +1,9 @@
 import { NextResponse } from "next/server";
 import { resolveInviteToken, updatePersonDetails } from "@/lib/db/repository";
+import {
+  checkRateLimitDistributed,
+  getClientIp,
+} from "@/lib/security/rate-limit";
 import { updatePersonSchema } from "@/lib/security/validation";
 
 export async function PATCH(
@@ -16,6 +20,19 @@ export async function PATCH(
     return NextResponse.json(
       { error: "View-only links cannot edit profiles." },
       { status: 403 }
+    );
+  }
+
+  const ip = getClientIp(request.headers);
+  const rate = await checkRateLimitDistributed(
+    `edit_person:${resolved.treeId}:${ip}`,
+    60,
+    15 * 60 * 1000
+  );
+  if (!rate.allowed) {
+    return NextResponse.json(
+      { error: "Too many edits. Please wait a few minutes." },
+      { status: 429, headers: { "Retry-After": String(rate.retryAfterSeconds) } }
     );
   }
 

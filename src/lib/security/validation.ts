@@ -17,6 +17,16 @@ const optionalBirthDateSchema = z
   .nullable()
   .optional();
 
+export const photoUrlSchema = z
+  .string()
+  .trim()
+  .regex(
+    /^\/api\/uploads\/photo\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.webp$/i,
+    "Invalid photo URL"
+  )
+  .nullable()
+  .optional();
+
 export const genderSchema = z.enum(["female", "male", "nonbinary", "unspecified"]);
 
 export const anchorRelationSchema = z.enum([
@@ -59,7 +69,7 @@ export const createTreeSchema = z.object({
   creatorBirthYear: optionalBirthYearSchema,
   creatorBirthDate: optionalBirthDateSchema,
   creatorGender: genderSchema.default("unspecified"),
-  creatorPhotoUrl: z.string().trim().max(500).nullable().optional(),
+  creatorPhotoUrl: photoUrlSchema,
 });
 
 export const immediateRelativeInputSchema = z.object({
@@ -71,7 +81,7 @@ export const immediateRelativeInputSchema = z.object({
   birthDate: optionalBirthDateSchema,
   gender: genderSchema.default("unspecified"),
   bio: z.string().trim().max(280).nullable().optional(),
-  photoUrl: z.string().trim().max(500).nullable().optional(),
+  photoUrl: photoUrlSchema,
   isLiving: z.boolean().default(true),
 });
 
@@ -83,7 +93,7 @@ export const contributorSubmissionSchema = z.object({
     birthDate: optionalBirthDateSchema,
     gender: genderSchema.default("unspecified"),
     bio: z.string().trim().max(280).nullable().optional(),
-    photoUrl: z.string().trim().max(500).nullable().optional(),
+    photoUrl: photoUrlSchema,
     isLiving: z.boolean().default(true),
   }),
   immediateRelatives: z.array(immediateRelativeInputSchema).max(20).default([]),
@@ -110,7 +120,7 @@ export const quickAddNodeSchema = z.object({
   birthDate: optionalBirthDateSchema,
   gender: genderSchema.default("unspecified"),
   bio: z.string().trim().max(280).nullable().optional(),
-  photoUrl: z.string().trim().max(500).nullable().optional(),
+  photoUrl: photoUrlSchema,
   isLiving: z.boolean().default(true),
 });
 
@@ -122,7 +132,7 @@ export const updatePersonSchema = z.object({
   birthDate: optionalBirthDateSchema,
   gender: genderSchema.optional(),
   bio: z.string().trim().max(280).nullable().optional(),
-  photoUrl: z.string().trim().max(500).nullable().optional(),
+  photoUrl: photoUrlSchema,
   isLiving: z.boolean().optional(),
 });
 

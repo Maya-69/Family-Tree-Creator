@@ -1,5 +1,9 @@
 import { NextResponse } from "next/server";
 import { performAdminReview, resolveInviteToken } from "@/lib/db/repository";
+import {
+  checkRateLimitDistributed,
+  getClientIp,
+} from "@/lib/security/rate-limit";
 import { adminReviewActionSchema } from "@/lib/security/validation";
 
 export async function POST(
@@ -16,6 +20,19 @@ export async function POST(
     return NextResponse.json(
       { error: "Admin link required to approve merges or connect branches." },
       { status: 403 }
+    );
+  }
+
+  const ip = getClientIp(request.headers);
+  const rate = await checkRateLimitDistributed(
+    `review:${resolved.treeId}:${ip}`,
+    90,
+    15 * 60 * 1000
+  );
+  if (!rate.allowed) {
+    return NextResponse.json(
+      { error: "Rate limit reached. Please wait a few minutes." },
+      { status: 429, headers: { "Retry-After": String(rate.retryAfterSeconds) } }
     );
   }
 

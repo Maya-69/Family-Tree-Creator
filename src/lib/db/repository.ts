@@ -22,6 +22,7 @@ import type {
   UnionNode,
 } from "@/lib/graph/types";
 import {
+  createMediaAccessToken,
   decryptTreeTokens,
   encryptTreeTokens,
   hashPassword,
@@ -69,6 +70,7 @@ export interface TreeBundle {
   treeId: string;
   role: InviteRole;
   cloudMode: boolean;
+  mediaToken?: string;
   graph: GraphState;
   components: ComponentCluster[];
   submissions: SubmissionRecord[];
@@ -1005,6 +1007,7 @@ export async function getTreeBundle(
       treeId,
       role,
       cloudMode: false,
+      mediaToken: createMediaAccessToken(treeId),
       graph: record.graph,
       components,
       submissions: visibleSubmissions,
@@ -1024,6 +1027,7 @@ export async function getTreeBundle(
     treeId,
     role,
     cloudMode: true,
+    mediaToken: createMediaAccessToken(treeId),
     graph: loaded.graph,
     components,
     submissions: visibleSubmissions,
@@ -1897,4 +1901,36 @@ export async function listAccountTrees(
     createdAt: t.createdAt.toISOString(),
     tokens: decryptTreeTokens(t.encryptedTokens),
   }));
+}
+
+export async function getPhotoOwnerInfo(
+  filename: string
+): Promise<{ treeId: string; ownerAccountId: string | null } | null> {
+  const targetUrl = `/api/uploads/photo/${filename}`;
+  const db = getDb();
+  if (!db) {
+    const store = readLocalStore();
+    for (const record of Object.values(store.trees)) {
+      if (record.graph.persons.some((p) => p.photoUrl === targetUrl)) {
+        return {
+          treeId: record.graph.treeId,
+          ownerAccountId: record.ownerAccountId ?? null,
+        };
+      }
+    }
+    return null;
+  }
+
+  const [row] = await db
+    .select({
+      treeId: persons.treeId,
+      ownerAccountId: trees.ownerAccountId,
+    })
+    .from(persons)
+    .innerJoin(trees, eq(trees.id, persons.treeId))
+    .where(eq(persons.photoUrl, targetUrl))
+    .limit(1);
+
+  if (!row) return null;
+  return { treeId: row.treeId, ownerAccountId: row.ownerAccountId ?? null };
 }

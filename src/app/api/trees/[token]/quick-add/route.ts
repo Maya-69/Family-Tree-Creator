@@ -1,6 +1,9 @@
 import { NextResponse } from "next/server";
 import { quickAddNode, resolveInviteToken } from "@/lib/db/repository";
-import { checkRateLimit, getClientIp } from "@/lib/security/rate-limit";
+import {
+  checkRateLimitDistributed,
+  getClientIp,
+} from "@/lib/security/rate-limit";
 import { quickAddNodeSchema } from "@/lib/security/validation";
 
 export async function POST(
@@ -21,7 +24,7 @@ export async function POST(
   }
 
   const ip = getClientIp(request.headers);
-  const rate = checkRateLimit(
+  const rate = await checkRateLimitDistributed(
     `quick_add:${resolved.treeId}:${ip}`,
     45,
     15 * 60 * 1000

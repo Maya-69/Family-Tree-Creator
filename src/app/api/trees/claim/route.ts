@@ -1,6 +1,10 @@
 import { NextResponse } from "next/server";
 import { claimTreeForAccount } from "@/lib/db/repository";
 import { getCurrentSessionUser } from "@/lib/security/auth";
+import {
+  checkRateLimitDistributed,
+  getClientIp,
+} from "@/lib/security/rate-limit";
 import { claimTreeSchema } from "@/lib/security/validation";
 
 export async function POST(request: Request) {
@@ -9,6 +13,19 @@ export async function POST(request: Request) {
     return NextResponse.json(
       { error: "Sign in to your Creator Account first." },
       { status: 401 }
+    );
+  }
+
+  const ip = getClientIp(request.headers);
+  const rate = await checkRateLimitDistributed(
+    `claim_tree:${user.accountId}:${ip}`,
+    20,
+    15 * 60 * 1000
+  );
+  if (!rate.allowed) {
+    return NextResponse.json(
+      { error: "Too many claim attempts. Please wait a few minutes." },
+      { status: 429, headers: { "Retry-After": String(rate.retryAfterSeconds) } }
     );
   }
 
