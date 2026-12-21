@@ -41,13 +41,13 @@ describe("person context & same-name disambiguation", () => {
     const rohitMat = graph.persons.find((p) => p.id === "p_rohit_mat")!;
 
     const ctx1 = describePersonContext(graph, rohitPat, "p_me");
-    expect(ctx1.relationText).toBe("Son of Rajesh & Sunita");
+    expect(ctx1.relationText).toBe("Rajesh & Sunita's Son");
     expect(ctx1.birthText).toBe("b. 1998");
-    expect(ctx1.fullContext).toContain("Son of Rajesh & Sunita");
+    expect(ctx1.fullContext).toContain("Rajesh & Sunita's Son");
 
     const ctx2 = describePersonContext(graph, rohitMat, "p_me");
-    expect(ctx2.relationText).toBe("Husband of Neha");
-    expect(formatPersonOptionLabel(graph, rohitMat, "p_me")).toContain("Husband of Neha");
+    expect(ctx2.relationText).toBe("Neha's Husband");
+    expect(formatPersonOptionLabel(graph, rohitMat, "p_me")).toContain("Neha's Husband");
   });
 
   it("dynamically labels blank / unnamed nodes from their immediate family relations in EN, HI, and MR", () => {
@@ -76,11 +76,55 @@ describe("person context & same-name disambiguation", () => {
     expect(isUnnamedNode(blankBro)).toBe(true);
     expect(isUnnamedNode(namedBridge)).toBe(false);
 
-    expect(resolveDisplayTitle(blankGraph, blankSon, "en")).toBe("Son of Meena");
+    expect(resolveDisplayTitle(blankGraph, blankSon, "en")).toBe("Meena's Son");
     expect(resolveDisplayTitle(blankGraph, blankSon, "hi")).toBe("Meena का बेटा");
     expect(resolveDisplayTitle(blankGraph, blankSon, "mr")).toBe("Meena चा मुलगा");
 
-    expect(resolveDisplayTitle(blankGraph, blankBro, "en")).toBe("Brother of Rohit");
+    expect(resolveDisplayTitle(blankGraph, blankBro, "en")).toBe("Rohit's Brother");
     expect(resolveDisplayTitle(blankGraph, namedBridge, "en")).toBe("Great-Uncle Yusuf");
+  });
+
+  it("handles nested blank chains, parentless sibling hops, and duplicate anchor disambiguation", () => {
+    const chainGraph: GraphState = {
+      treeId: "t3",
+      title: "Robust Naming Test",
+      rootPersonId: "p_grandpa",
+      persons: [
+        { id: "p_grandpa", treeId: "t3", displayName: "Grandpa", birthYear: 1940, gender: "male", bio: null, photoUrl: null, isLiving: false },
+        { id: "p_blank_dad", treeId: "t3", displayName: "", birthYear: null, gender: "male", bio: null, photoUrl: null, isLiving: true, isPlaceholder: true },
+        { id: "p_blank_grandkid", treeId: "t3", displayName: "", birthYear: null, gender: "female", bio: null, photoUrl: null, isLiving: true, isPlaceholder: true },
+        { id: "p_blank_dil", treeId: "t3", displayName: "", birthYear: null, gender: "female", bio: null, photoUrl: null, isLiving: true, isPlaceholder: true },
+        { id: "p_rohit", treeId: "t3", displayName: "Rohit", birthYear: 1990, gender: "male", bio: null, photoUrl: null, isLiving: true },
+        { id: "p_blank_sib", treeId: "t3", displayName: "", birthYear: null, gender: "male", bio: null, photoUrl: null, isLiving: true, isPlaceholder: true },
+        { id: "p_blank_nephew", treeId: "t3", displayName: "", birthYear: null, gender: "male", bio: null, photoUrl: null, isLiving: true, isPlaceholder: true },
+        { id: "p_dup_a", treeId: "t3", displayName: "Sam", birthYear: 1975, gender: "male", bio: null, photoUrl: null, isLiving: true },
+        { id: "p_dup_b", treeId: "t3", displayName: "Sam", birthYear: 2002, gender: "male", bio: null, photoUrl: null, isLiving: true },
+        { id: "p_dup_child", treeId: "t3", displayName: "", birthYear: null, gender: "male", bio: null, photoUrl: null, isLiving: true, isPlaceholder: true },
+        { id: "p_iso_1", treeId: "t3", displayName: "", birthYear: null, gender: "unspecified", bio: null, photoUrl: null, isLiving: true, isPlaceholder: true },
+        { id: "p_iso_2", treeId: "t3", displayName: "", birthYear: null, gender: "unspecified", bio: null, photoUrl: null, isLiving: true, isPlaceholder: true },
+      ],
+      unions: [
+        { id: "u_gp", treeId: "t3", unionType: "unknown", startYear: null, partnerIds: ["p_grandpa"], childIds: ["p_blank_dad"] },
+        { id: "u_bd", treeId: "t3", unionType: "marriage", startYear: null, partnerIds: ["p_blank_dad", "p_blank_dil"], childIds: ["p_blank_grandkid"] },
+        { id: "u_sib", treeId: "t3", unionType: "unknown", startYear: null, partnerIds: [], childIds: ["p_rohit", "p_blank_sib"] },
+        { id: "u_bs", treeId: "t3", unionType: "unknown", startYear: null, partnerIds: ["p_blank_sib"], childIds: ["p_blank_nephew"] },
+        { id: "u_sam", treeId: "t3", unionType: "unknown", startYear: null, partnerIds: ["p_dup_a"], childIds: ["p_dup_child"] },
+        { id: "u_iso", treeId: "t3", unionType: "unknown", startYear: null, partnerIds: ["p_iso_1"], childIds: ["p_iso_2"] },
+      ],
+    };
+
+    const blankGrandkid = chainGraph.persons.find((p) => p.id === "p_blank_grandkid")!;
+    const blankDil = chainGraph.persons.find((p) => p.id === "p_blank_dil")!;
+    const blankNephew = chainGraph.persons.find((p) => p.id === "p_blank_nephew")!;
+    const dupChild = chainGraph.persons.find((p) => p.id === "p_dup_child")!;
+    const isoChild = chainGraph.persons.find((p) => p.id === "p_iso_2")!;
+
+    expect(resolveDisplayTitle(chainGraph, blankGrandkid, "en")).toBe("Grandpa's Granddaughter");
+    expect(resolveDisplayTitle(chainGraph, blankGrandkid, "hi")).toBe("Grandpa की पोती");
+    expect(resolveDisplayTitle(chainGraph, blankGrandkid, "mr")).toBe("Grandpa ची नात");
+    expect(resolveDisplayTitle(chainGraph, blankDil, "en")).toBe("Grandpa's Daughter-in-law");
+    expect(resolveDisplayTitle(chainGraph, blankNephew, "en")).toBe("Rohit's Nephew");
+    expect(resolveDisplayTitle(chainGraph, dupChild, "en")).toBe("Sam (b. 1975)'s Son");
+    expect(resolveDisplayTitle(chainGraph, isoChild, "en")).toBe("Unnamed Relative");
   });
 });

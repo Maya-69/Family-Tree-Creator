@@ -1,7 +1,7 @@
-import { computeLineageBuckets } from "./kinship";
+import { computeKinship, computeLineageBuckets } from "./kinship";
 import type { KinshipLanguage } from "./kinship-i18n";
 import { normalizeName } from "./matcher";
-import type { GenderOption, GraphState, PersonNode } from "./types";
+import type { GenderOption, GraphState, KinshipResult, PersonNode } from "./types";
 
 const LEGACY_PLACEHOLDER_NAMES = new Set([
   "unknown",
@@ -103,13 +103,31 @@ function getImmediateRelatives(
   return { parents, spouses, children, siblings };
 }
 
-function formatNamePair(list: PersonNode[]): string {
+function formatPossessiveEn(label: string): string {
+  const trimmed = label.trim();
+  if (!trimmed) return "Relative's";
+  if (/['’]s$/i.test(trimmed)) return trimmed;
+  return `${trimmed}'s`;
+}
+
+function formatAnchorLabel(
+  anchor: PersonNode,
+  duplicateNames: Set<string>
+): string {
+  const name = anchor.displayName.trim();
+  if (duplicateNames.has(normalizeName(name)) && anchor.birthYear) {
+    return `${name} (b. ${anchor.birthYear})`;
+  }
+  return name;
+}
+
+function formatNamedPair(
+  list: PersonNode[],
+  duplicateNames: Set<string>
+): string {
   const named = list.filter((p) => !isUnnamedNode(p));
-  const source = named.length > 0 ? named : list;
-  const names = source.map((p) =>
-    isUnnamedNode(p) ? "Relative" : p.displayName.trim()
-  );
-  if (names.length === 0) return "";
+  if (named.length === 0) return "";
+  const names = named.map((p) => formatAnchorLabel(p, duplicateNames));
   if (names.length === 1) return names[0];
   return `${names[0]} & ${names[1]}`;
 }
@@ -150,17 +168,20 @@ function formatBlankRelationLabel(
               : gender === "female"
                 ? "माँ"
                 : "माता-पिता";
-    const prep = kind === "child" && gender === "female"
-      ? "की"
-      : kind === "sibling" && gender === "female"
+    const prep =
+      gender === "female"
         ? "की"
-        : kind === "spouse" && gender === "female"
-          ? "की"
-          : kind === "parent" && gender === "female"
+        : kind === "parent" && gender === "male"
+          ? "के"
+          : kind === "child" && gender === "unspecified"
             ? "की"
-            : kind === "parent" && gender === "male"
+            : kind === "sibling" && gender === "unspecified"
               ? "के"
-              : "का";
+              : kind === "spouse" && gender === "unspecified"
+                ? "के"
+                : kind === "parent" && gender === "unspecified"
+                  ? "के"
+                  : "का";
     return `${anchorLabel} ${prep} ${noun}${suffix}`;
   }
 
@@ -190,12 +211,17 @@ function formatBlankRelationLabel(
                 ? "आई"
                 : "पालक";
     const prep =
-      (kind === "child" || kind === "sibling" || kind === "spouse" || kind === "parent") &&
       gender === "female"
         ? "ची"
         : kind === "parent" && gender === "male"
           ? "चे"
-          : "चा";
+          : kind === "child" && gender === "unspecified"
+            ? "चे"
+            : kind === "sibling" && gender === "unspecified"
+              ? "चे"
+              : kind === "parent" && gender === "unspecified"
+                ? "चे"
+                : "चा";
     return `${anchorLabel} ${prep} ${noun}${suffix}`;
   }
 
@@ -223,7 +249,311 @@ function formatBlankRelationLabel(
             : gender === "female"
               ? "Mother"
               : "Parent";
-  return `${enRole} of ${anchorLabel}${suffix}`;
+  return `${formatPossessiveEn(anchorLabel)} ${enRole}${suffix}`;
+}
+
+interface BfsHopCandidate {
+  anchor: PersonNode;
+  depth: number;
+  /** Steps expressed in direction `anchor -> person` */
+  stepsFromAnchor: Array<"parent" | "child" | "spouse" | "sibling">;
+  allAncestors: boolean;
+}
+
+const REVERSE_HOP: Record<
+  "parent" | "child" | "spouse" | "sibling",
+  "parent" | "child" | "spouse" | "sibling"
+> = {
+  parent: "child",
+  child: "parent",
+  spouse: "spouse",
+  sibling: "sibling",
+};
+
+function findNearestNamedAnchors(
+  graph: GraphState,
+  personId: string,
+  personById: Map<string, PersonNode>,
+  maxDepth = 4
+): BfsHopCandidate[] {
+  const visited = new Set<string>([personId]);
+  const queue: Array<{
+    id: string;
+    depth: number;
+    stepsFromPerson: Array<"parent" | "child" | "spouse" | "sibling">;
+  }> = [{ id: personId, depth: 0, stepsFromPerson: [] }];
+
+  const matches: BfsHopCandidate[] = [];
+  let minFoundDepth = Infinity;
+
+  while (queue.length > 0) {
+    const curr = queue.shift()!;
+    if (curr.depth >= minFoundDepth || curr.depth >= maxDepth) continue;
+
+    const rels = getImmediateRelatives(graph, curr.id, personById);
+    const neighbors: Array<{
+      node: PersonNode;
+      hop: "parent" | "child" | "spouse" | "sibling";
+    }> = [
+      ...rels.parents.map((node) => ({ node, hop: "parent" as const })),
+      ...rels.children.map((node) => ({ node, hop: "child" as const })),
+      ...rels.spouses.map((node) => ({ node, hop: "spouse" as const })),
+      ...rels.siblings.map((node) => ({ node, hop: "sibling" as const })),
+    ];
+
+    for (const { node, hop } of neighbors) {
+      if (visited.has(node.id)) continue;
+      visited.add(node.id);
+      const nextDepth = curr.depth + 1;
+      const nextStepsFromPerson = [...curr.stepsFromPerson, hop];
+
+      if (!isUnnamedNode(node)) {
+        minFoundDepth = Math.min(minFoundDepth, nextDepth);
+        const stepsFromAnchor = nextStepsFromPerson
+          .slice()
+          .reverse()
+          .map((s) => REVERSE_HOP[s]);
+        matches.push({
+          anchor: node,
+          depth: nextDepth,
+          stepsFromAnchor,
+          allAncestors: nextStepsFromPerson.every((s) => s === "parent"),
+        });
+      } else if (nextDepth < minFoundDepth && nextDepth < maxDepth) {
+        queue.push({
+          id: node.id,
+          depth: nextDepth,
+          stepsFromPerson: nextStepsFromPerson,
+        });
+      }
+    }
+  }
+
+  matches.sort((a, b) => {
+    if (a.depth !== b.depth) return a.depth - b.depth;
+    const aRoot = a.anchor.id === graph.rootPersonId ? 0 : 1;
+    const bRoot = b.anchor.id === graph.rootPersonId ? 0 : 1;
+    if (aRoot !== bRoot) return aRoot - bRoot;
+    if (a.allAncestors !== b.allAncestors) return a.allAncestors ? -1 : 1;
+    return 0;
+  });
+
+  return matches;
+}
+
+interface LocalizedNoun {
+  en: string;
+  hi: string;
+  mr: string;
+  hiPrep?: "का" | "की" | "के";
+  mrPrep?: "चा" | "ची" | "चे";
+}
+
+function formatLocalizedAnchorNoun(
+  anchorLabel: string,
+  noun: LocalizedNoun,
+  lang: KinshipLanguage
+): string {
+  if (lang === "hi") {
+    return `${anchorLabel} ${noun.hiPrep ?? "का"} ${noun.hi}`;
+  }
+  if (lang === "mr") {
+    return `${anchorLabel} ${noun.mrPrep ?? "चा"} ${noun.mr}`;
+  }
+  return `${formatPossessiveEn(anchorLabel)} ${noun.en}`;
+}
+
+function compactNounFromKinship(
+  kinship: KinshipResult,
+  gender: GenderOption
+): LocalizedNoun {
+  const k = kinship.canonicalKey;
+  if (k === "grandson") {
+    return { en: "Grandson", hi: "पोता", mr: "नातू", hiPrep: "का", mrPrep: "चा" };
+  }
+  if (k === "granddaughter") {
+    return { en: "Granddaughter", hi: "पोती", mr: "नात", hiPrep: "की", mrPrep: "ची" };
+  }
+  if (k === "grandchild") {
+    return {
+      en: "Grandchild",
+      hi: "पोता / पोती",
+      mr: "नातू / नात",
+      hiPrep: "के",
+      mrPrep: "चे",
+    };
+  }
+  if (k === "paternal_grandfather" || k === "maternal_grandfather" || k === "grandfather") {
+    return { en: "Grandfather", hi: "दादा / नाना", mr: "आजोबा", hiPrep: "के", mrPrep: "चे" };
+  }
+  if (k === "paternal_grandmother" || k === "maternal_grandmother" || k === "grandmother") {
+    return { en: "Grandmother", hi: "दादी / नानी", mr: "आजी", hiPrep: "की", mrPrep: "ची" };
+  }
+  if (k === "paternal_grandparent" || k === "maternal_grandparent" || k === "grandparent") {
+    return {
+      en: "Grandparent",
+      hi: "दादा-दादी",
+      mr: "आजोबा-आजी",
+      hiPrep: "के",
+      mrPrep: "चे",
+    };
+  }
+  if (k?.startsWith("cousin")) {
+    return {
+      en: "Cousin",
+      hi: "चचेरा/ममेरा भाई-बहन",
+      mr: "चुलत/मामे भावंड",
+      hiPrep: "का",
+      mrPrep: "चे",
+    };
+  }
+  if (k?.startsWith("nephew")) {
+    return { en: "Nephew", hi: "भतीजा / भांजा", mr: "पुतण्या / भाचा", hiPrep: "का", mrPrep: "चा" };
+  }
+  if (k?.startsWith("niece_nephew")) {
+    if (gender === "male") {
+      return { en: "Nephew", hi: "भतीजा / भांजा", mr: "पुतण्या / भाचा", hiPrep: "का", mrPrep: "चा" };
+    }
+    if (gender === "female") {
+      return { en: "Niece", hi: "भतीजी / भांजी", mr: "पुतणी / भाची", hiPrep: "की", mrPrep: "ची" };
+    }
+    return { en: "Nephew / Niece", hi: "भतीजा/भतीजी", mr: "पुतण्या/पुतणी", hiPrep: "का", mrPrep: "चा" };
+  }
+  if (k?.startsWith("niece")) {
+    return { en: "Niece", hi: "भतीजी / भांजी", mr: "पुतणी / भाची", hiPrep: "की", mrPrep: "ची" };
+  }
+  if (
+    k === "paternal_uncle_elder" ||
+    k === "paternal_uncle_younger" ||
+    k === "paternal_uncle" ||
+    k === "maternal_uncle" ||
+    k === "paternal_aunt_husband" ||
+    k === "maternal_aunt_husband"
+  ) {
+    return { en: "Uncle", hi: "चाचा / मामा", mr: "काका / मामा", hiPrep: "के", mrPrep: "चे" };
+  }
+  if (
+    k === "paternal_aunt_spouse" ||
+    k === "paternal_aunt_blood" ||
+    k === "maternal_uncle_spouse" ||
+    k === "maternal_aunt_blood"
+  ) {
+    return { en: "Aunt", hi: "बुआ / मौसी", mr: "आत्या / मावशी", hiPrep: "की", mrPrep: "ची" };
+  }
+  if (k === "aunt_uncle" || k === "aunt_uncle_marriage") {
+    if (gender === "male") {
+      return { en: "Uncle", hi: "चाचा / मामा", mr: "काका / मामा", hiPrep: "के", mrPrep: "चे" };
+    }
+    if (gender === "female") {
+      return { en: "Aunt", hi: "बुआ / मौसी", mr: "आत्या / मावशी", hiPrep: "की", mrPrep: "ची" };
+    }
+    return { en: "Aunt / Uncle", hi: "चाचा-मामा", mr: "काका-मामा", hiPrep: "के", mrPrep: "चे" };
+  }
+  if (k === "father_in_law") {
+    return { en: "Father-in-law", hi: "ससुर", mr: "सासरे", hiPrep: "के", mrPrep: "चे" };
+  }
+  if (k === "mother_in_law") {
+    return { en: "Mother-in-law", hi: "सास", mr: "सासू", hiPrep: "की", mrPrep: "ची" };
+  }
+  if (k === "parent_in_law") {
+    return { en: "Parent-in-law", hi: "सास-ससुर", mr: "सासू-सासरे", hiPrep: "के", mrPrep: "चे" };
+  }
+  if (k === "son_in_law") {
+    return { en: "Son-in-law", hi: "दामाद", mr: "जावई", hiPrep: "के", mrPrep: "चे" };
+  }
+  if (k === "daughter_in_law") {
+    return { en: "Daughter-in-law", hi: "बहू", mr: "सून", hiPrep: "की", mrPrep: "ची" };
+  }
+  if (k === "child_in_law") {
+    return {
+      en: gender === "male" ? "Son-in-law" : gender === "female" ? "Daughter-in-law" : "Child-in-law",
+      hi: gender === "female" ? "बहू" : "दामाद / बहू",
+      mr: gender === "female" ? "सून" : "जावई / सून",
+      hiPrep: gender === "female" ? "की" : "के",
+      mrPrep: gender === "female" ? "ची" : "चे",
+    };
+  }
+  if (k === "brother_in_law") {
+    return { en: "Brother-in-law", hi: "जीजा / देवर", mr: "मेहुणा / दीर", hiPrep: "के", mrPrep: "चे" };
+  }
+  if (k === "sister_in_law") {
+    return { en: "Sister-in-law", hi: "भाभी / साली", mr: "वहिनी / मेहुणी", hiPrep: "की", mrPrep: "ची" };
+  }
+  if (k === "sibling_in_law") {
+    return { en: "Sibling-in-law", hi: "भाभी / जीजा", mr: "वहिनी / मेहुणा", hiPrep: "के", mrPrep: "चे" };
+  }
+  if (kinship.upSteps >= 3 && kinship.downSteps === 0) {
+    return {
+      en: gender === "male" ? "Great-Grandfather" : gender === "female" ? "Great-Grandmother" : "Great-Grandparent",
+      hi: gender === "female" ? "परदादी / परनानी" : "परदादा / परनाना",
+      mr: gender === "female" ? "पणजी" : "पणजोबा",
+      hiPrep: gender === "female" ? "की" : "के",
+      mrPrep: gender === "female" ? "ची" : "चे",
+    };
+  }
+  if (kinship.upSteps === 0 && kinship.downSteps >= 3) {
+    return {
+      en: gender === "male" ? "Great-Grandson" : gender === "female" ? "Great-Granddaughter" : "Great-Grandchild",
+      hi: gender === "female" ? "परपोती" : "परपोता / परपोती",
+      mr: gender === "female" ? "पणती" : "पणतू",
+      hiPrep: gender === "female" ? "की" : "का",
+      mrPrep: gender === "female" ? "ची" : "चा",
+    };
+  }
+  return { en: "Relative", hi: "रिश्तेदार", mr: "नातेवाईक", hiPrep: "के", mrPrep: "चे" };
+}
+
+function compactNounFromTwoHops(
+  stepsFromAnchor: Array<"parent" | "child" | "spouse" | "sibling">,
+  gender: GenderOption
+): LocalizedNoun {
+  if (stepsFromAnchor.length === 2) {
+    const [a, b] = stepsFromAnchor;
+    if (a === "sibling" && b === "child") {
+      if (gender === "male") {
+        return { en: "Nephew", hi: "भतीजा / भांजा", mr: "पुतण्या / भाचा", hiPrep: "का", mrPrep: "चा" };
+      }
+      if (gender === "female") {
+        return { en: "Niece", hi: "भतीजी / भांजी", mr: "पुतणी / भाची", hiPrep: "की", mrPrep: "ची" };
+      }
+      return { en: "Sibling's Child", hi: "भाई-बहन की संतान", mr: "भावंडाचे अपत्य", hiPrep: "के", mrPrep: "चे" };
+    }
+    if (a === "parent" && b === "sibling") {
+      if (gender === "male") {
+        return { en: "Uncle", hi: "चाचा / मामा", mr: "काका / मामा", hiPrep: "के", mrPrep: "चे" };
+      }
+      if (gender === "female") {
+        return { en: "Aunt", hi: "बुआ / मौसी", mr: "आत्या / मावशी", hiPrep: "की", mrPrep: "ची" };
+      }
+      return { en: "Aunt / Uncle", hi: "चाचा / बुआ", mr: "काका / आत्या", hiPrep: "के", mrPrep: "चे" };
+    }
+    if (a === "child" && b === "child") {
+      if (gender === "male") return { en: "Grandson", hi: "पोता", mr: "नातू", hiPrep: "का", mrPrep: "चा" };
+      if (gender === "female") return { en: "Granddaughter", hi: "पोती", mr: "नात", hiPrep: "की", mrPrep: "ची" };
+      return { en: "Grandchild", hi: "पोता / पोती", mr: "नातू / नात", hiPrep: "के", mrPrep: "चे" };
+    }
+    if (a === "parent" && b === "parent") {
+      if (gender === "male") return { en: "Grandfather", hi: "दादा / नाना", mr: "आजोबा", hiPrep: "के", mrPrep: "चे" };
+      if (gender === "female") return { en: "Grandmother", hi: "दादी / नानी", mr: "आजी", hiPrep: "की", mrPrep: "ची" };
+      return { en: "Grandparent", hi: "दादा-दादी", mr: "आजोबा-आजी", hiPrep: "के", mrPrep: "चे" };
+    }
+    if ((a === "sibling" && b === "spouse") || (a === "spouse" && b === "sibling")) {
+      if (gender === "male") return { en: "Brother-in-law", hi: "जीजा / देवर", mr: "मेहुणा / दीर", hiPrep: "के", mrPrep: "चे" };
+      if (gender === "female") return { en: "Sister-in-law", hi: "भाभी / साली", mr: "वहिनी / मेहुणी", hiPrep: "की", mrPrep: "ची" };
+      return { en: "Sibling-in-law", hi: "भाभी / जीजा", mr: "वहिनी / मेहुणा", hiPrep: "के", mrPrep: "चे" };
+    }
+    if (a === "child" && b === "spouse") {
+      if (gender === "male") return { en: "Son-in-law", hi: "दामाद", mr: "जावई", hiPrep: "के", mrPrep: "चे" };
+      if (gender === "female") return { en: "Daughter-in-law", hi: "बहू", mr: "सून", hiPrep: "की", mrPrep: "ची" };
+      return { en: "Child-in-law", hi: "दामाद / बहू", mr: "जावई / सून", hiPrep: "के", mrPrep: "चे" };
+    }
+    if (a === "spouse" && b === "parent") {
+      if (gender === "male") return { en: "Father-in-law", hi: "ससुर", mr: "सासरे", hiPrep: "के", mrPrep: "चे" };
+      if (gender === "female") return { en: "Mother-in-law", hi: "सास", mr: "सासू", hiPrep: "की", mrPrep: "ची" };
+      return { en: "Parent-in-law", hi: "सास-ससुर", mr: "सासू-सासरे", hiPrep: "के", mrPrep: "चे" };
+    }
+  }
+  return { en: "Relative", hi: "रिश्तेदार", mr: "नातेवाईक", hiPrep: "के", mrPrep: "चे" };
 }
 
 function computePrimaryRelationLabel(
@@ -232,56 +562,72 @@ function computePrimaryRelationLabel(
   lang: KinshipLanguage = "en"
 ): string | null {
   const personById = new Map(graph.persons.map((p) => [p.id, p]));
+  const duplicateNames = getDuplicateNameSet(graph.persons);
   const { parents, spouses, children, siblings } = getImmediateRelatives(
     graph,
     person.id,
     personById
   );
 
-  if (parents.length > 0) {
+  // Tier 1: Prefer immediate named relatives so we never show "Relative's Child"
+  // when another named parent, spouse, child, or sibling is directly attached.
+  const namedParents = parents.filter((p) => !isUnnamedNode(p));
+  if (namedParents.length > 0) {
     return formatBlankRelationLabel(
       "child",
       person.gender,
-      formatNamePair(parents),
+      formatNamedPair(namedParents, duplicateNames),
       0,
       lang
     );
   }
 
-  if (spouses.length > 0) {
+  const namedSpouses = spouses.filter((p) => !isUnnamedNode(p));
+  if (namedSpouses.length > 0) {
     return formatBlankRelationLabel(
       "spouse",
       person.gender,
-      formatNamePair(spouses),
+      formatNamedPair(namedSpouses, duplicateNames),
       0,
       lang
     );
   }
 
-  if (children.length > 0) {
-    const first =
-      children.find((c) => !isUnnamedNode(c)) ?? children[0];
-    const anchor = isUnnamedNode(first) ? "Relative" : first.displayName.trim();
+  const namedChildren = children.filter((p) => !isUnnamedNode(p));
+  if (namedChildren.length > 0) {
     return formatBlankRelationLabel(
       "parent",
       person.gender,
-      anchor,
+      formatAnchorLabel(namedChildren[0], duplicateNames),
       children.length - 1,
       lang
     );
   }
 
-  if (siblings.length > 0) {
-    const first =
-      siblings.find((s) => !isUnnamedNode(s)) ?? siblings[0];
-    const anchor = isUnnamedNode(first) ? "Relative" : first.displayName.trim();
+  const namedSiblings = siblings.filter((p) => !isUnnamedNode(p));
+  if (namedSiblings.length > 0) {
     return formatBlankRelationLabel(
       "sibling",
       person.gender,
-      anchor,
+      formatAnchorLabel(namedSiblings[0], duplicateNames),
       0,
       lang
     );
+  }
+
+  // Tier 2: Multi-hop nearest named relative via kinship/BFS (avoids "Child of Relative")
+  const multiHopCandidates = findNearestNamedAnchors(graph, person.id, personById);
+  if (multiHopCandidates.length > 0) {
+    const withKinship = multiHopCandidates.find((c) =>
+      computeKinship(graph, c.anchor.id, person.id)
+    );
+    const chosen = withKinship ?? multiHopCandidates[0];
+    const anchorLabel = formatAnchorLabel(chosen.anchor, duplicateNames);
+    const kinship = computeKinship(graph, chosen.anchor.id, person.id);
+    const noun = kinship
+      ? compactNounFromKinship(kinship, person.gender)
+      : compactNounFromTwoHops(chosen.stepsFromAnchor, person.gender);
+    return formatLocalizedAnchorNoun(anchorLabel, noun, lang);
   }
 
   return null;

@@ -167,7 +167,7 @@ describe("computeComponents and stitching", () => {
     expect(clearedSon.photoUrl).toBeNull();
     expect(clearedSon.isPlaceholder).toBe(true);
     expect(cleared.unions[0].childIds).toEqual(["son"]);
-    expect(resolveDisplayTitle(cleared, clearedSon)).toBe("Child of Rajesh");
+    expect(resolveDisplayTitle(cleared, clearedSon)).toBe("Rajesh's Child");
   });
 
   it("previews severed dependents and supports single delete, cascade delete, and blank-leaf cleanup", () => {
