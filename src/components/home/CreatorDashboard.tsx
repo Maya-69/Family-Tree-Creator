@@ -106,7 +106,11 @@ export function CreatorDashboard({
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? "Could not link tree.");
-      setClaimMessage(`Saved "${data.title}" to your account!`);
+      setClaimMessage(
+        data.legacyMissingShareLinks
+          ? `Saved "${data.title}"! Your existing WhatsApp & View-Only links keep working unchanged (note: legacy trees don't store those links in the vault until rotated).`
+          : `Saved "${data.title}" to your account!`
+      );
       setClaimInput("");
       await refreshDashboard();
     } catch (err) {
@@ -342,13 +346,13 @@ export function CreatorDashboard({
       ) : (
         <div className="grid grid-cols-1 gap-4">
           {trees.map((tree) => {
-            const adminUrl = tree.tokens
+            const adminUrl = tree.tokens?.admin
               ? `${origin}/t/${tree.tokens.admin}`
               : null;
-            const contribUrl = tree.tokens
+            const contribUrl = tree.tokens?.contributor
               ? `${origin}/t/${tree.tokens.contributor}/join`
               : null;
-            const viewerUrl = tree.tokens
+            const viewerUrl = tree.tokens?.viewer
               ? `${origin}/t/${tree.tokens.viewer}`
               : null;
             const waHref = contribUrl

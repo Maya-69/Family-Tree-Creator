@@ -4,6 +4,7 @@ import { useState } from "react";
 import Image from "next/image";
 import {
   ArrowRight,
+  Camera,
   Edit3,
   Eraser,
   Link2,
@@ -35,6 +36,7 @@ import type {
 } from "@/lib/graph/types";
 
 interface PersonDrawerProps {
+  token?: string;
   person: PersonNode | null;
   graph: GraphState;
   mediaToken?: string;
@@ -56,6 +58,7 @@ interface PersonDrawerProps {
     birthDate: string | null;
     gender: GenderOption;
     bio: string | null;
+    photoUrl?: string | null;
     isLiving: boolean;
   }) => Promise<void>;
   onLinkPerson?: (
@@ -71,6 +74,7 @@ interface PersonDrawerProps {
 }
 
 export function PersonDrawer({
+  token,
   person,
   graph,
   mediaToken,
@@ -121,6 +125,10 @@ export function PersonDrawer({
     person?.gender ?? "unspecified"
   );
   const [editBio, setEditBio] = useState(person?.bio ?? "");
+  const [editPhotoUrl, setEditPhotoUrl] = useState<string | null>(
+    person?.photoUrl ?? null
+  );
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [editIsLiving, setEditIsLiving] = useState(person?.isLiving ?? true);
   const [savingEdit, setSavingEdit] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
@@ -183,6 +191,7 @@ export function PersonDrawer({
       setEditBirthYear("");
       setEditGender("unspecified");
       setEditBio("");
+      setEditPhotoUrl(null);
       setEditIsLiving(true);
       setEditing(false);
       setDeletePanel("closed");
@@ -243,6 +252,7 @@ export function PersonDrawer({
         birthDate: editBirthDate.trim() || null,
         gender: editGender,
         bio: editBio.trim() || null,
+        photoUrl: editPhotoUrl,
         isLiving: editIsLiving,
       });
       setEditing(false);
@@ -400,6 +410,74 @@ export function PersonDrawer({
             placeholder="Short note / city"
             className="w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs"
           />
+          {token && (
+            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200/80 bg-white/80 p-2">
+              {editPhotoUrl ? (
+                <Image
+                  src={withMediaToken(editPhotoUrl, mediaToken) ?? editPhotoUrl}
+                  alt="Avatar preview"
+                  width={36}
+                  height={36}
+                  unoptimized
+                  className="h-9 w-9 shrink-0 rounded-full object-cover ring-1 ring-teal-500/30"
+                />
+              ) : (
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-400">
+                  <Camera className="h-4 w-4" />
+                </div>
+              )}
+              <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100">
+                <Camera className="h-3.5 w-3.5" />
+                {uploadingPhoto
+                  ? "Uploading..."
+                  : editPhotoUrl
+                    ? "Replace Photo"
+                    : "Upload Photo"}
+                <input
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  className="hidden"
+                  disabled={uploadingPhoto}
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    setUploadingPhoto(true);
+                    setEditError(null);
+                    try {
+                      const fd = new FormData();
+                      fd.append("token", token);
+                      fd.append("file", file);
+                      const res = await fetch("/api/uploads/photo", {
+                        method: "POST",
+                        body: fd,
+                      });
+                      const data = await res.json().catch(() => ({}));
+                      if (!res.ok || typeof data.photoUrl !== "string") {
+                        throw new Error(data.error ?? "Photo upload failed.");
+                      }
+                      setEditPhotoUrl(data.photoUrl);
+                    } catch (err) {
+                      setEditError(
+                        err instanceof Error ? err.message : "Photo upload failed."
+                      );
+                    } finally {
+                      setUploadingPhoto(false);
+                      e.target.value = "";
+                    }
+                  }}
+                />
+              </label>
+              {editPhotoUrl && (
+                <button
+                  type="button"
+                  onClick={() => setEditPhotoUrl(null)}
+                  className="rounded-lg border border-rose-200 bg-white px-2 py-1.5 text-[11px] font-semibold text-rose-700 hover:bg-rose-50"
+                >
+                  Remove
+                </button>
+              )}
+            </div>
+          )}
           <label className="flex items-center gap-2 text-xs text-slate-700">
             <input
               type="checkbox"

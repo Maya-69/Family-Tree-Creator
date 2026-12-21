@@ -78,7 +78,7 @@ interface TreeCanvasInnerProps {
 }
 
 function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
-  const { fitView } = useReactFlow();
+  const { fitView, getNode, getViewport, setCenter } = useReactFlow();
   const [bundle, setBundle] = useState<TreeBundle>(initialBundle);
   const [activeClusterId, setActiveClusterId] = useState<string>(
     initialBundle.components[0]?.componentId ?? ""
@@ -406,7 +406,10 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
     const ownerCluster = bundle.components.find((c) =>
       c.personIds.includes(personId)
     );
-    if (ownerCluster && ownerCluster.componentId !== activeClusterId) {
+    const switchedCluster = Boolean(
+      ownerCluster && ownerCluster.componentId !== activeClusterId
+    );
+    if (ownerCluster && switchedCluster) {
       lastClusterIdRef.current = ownerCluster.componentId;
       setActiveClusterId(ownerCluster.componentId);
     }
@@ -414,7 +417,18 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
     setSearchOpen(false);
     setSearchQuery("");
     setTimeout(() => {
-      fitView({ nodes: [{ id: personId }], padding: 0.9, duration: 450 });
+      const target = getNode(personId);
+      const { zoom } = getViewport();
+      if (target) {
+        const w = target.measured?.width ?? 196;
+        const h = target.measured?.height ?? 88;
+        setCenter(target.position.x + w / 2, target.position.y + h / 2, {
+          zoom,
+          duration: 320,
+        });
+      } else if (switchedCluster) {
+        fitView({ nodes: [{ id: personId }], padding: 0.9, duration: 350 });
+      }
     }, 120);
   }
 
@@ -895,6 +909,7 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
 
       <PersonDrawer
         key={selectedPerson?.id ?? "none"}
+        token={token}
         person={selectedPerson}
         graph={bundle.graph}
         mediaToken={bundle.mediaToken}
@@ -950,6 +965,7 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
                 birthDate: string | null;
                 gender: GenderOption;
                 bio: string | null;
+                photoUrl?: string | null;
                 isLiving: boolean;
               }) => {
                 const res = await fetch(`/api/trees/${token}/person`, {
@@ -1011,6 +1027,7 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
         treeTitle={bundle.graph.title}
         currentToken={token}
         role={bundle.role}
+        shareTokens={bundle.shareTokens}
         onClose={() => setShareOpen(false)}
       />
 

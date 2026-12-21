@@ -26,7 +26,11 @@ interface CreatedResult {
 export function CreateTreeCard() {
   const [title, setTitle] = useState("");
   const [creatorName, setCreatorName] = useState("");
+  const [creatorBirthDate, setCreatorBirthDate] = useState("");
   const [creatorBirthYear, setCreatorBirthYear] = useState("");
+  const [creatorGender, setCreatorGender] = useState<
+    "unspecified" | "female" | "male" | "nonbinary"
+  >("unspecified");
   const [photoUrl, setPhotoUrl] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -72,7 +76,13 @@ export function CreateTreeCard() {
         body: JSON.stringify({
           title: title.trim(),
           creatorName: creatorName.trim(),
-          creatorBirthYear: creatorBirthYear ? Number(creatorBirthYear) : null,
+          creatorBirthDate: creatorBirthDate.trim() || null,
+          creatorBirthYear: creatorBirthYear
+            ? Number(creatorBirthYear)
+            : creatorBirthDate && /^\d{4}/.test(creatorBirthDate)
+              ? Number(creatorBirthDate.slice(0, 4))
+              : null,
+          creatorGender,
           creatorPhotoUrl: photoUrl,
         }),
       });
@@ -245,6 +255,48 @@ export function CreateTreeCard() {
               value={creatorName}
               onChange={(e) => setCreatorName(e.target.value)}
               placeholder="e.g. Maya"
+              className="mt-1 w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm outline-none focus:border-teal-600"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700">
+              Gender (optional)
+            </label>
+            <select
+              value={creatorGender}
+              onChange={(e) =>
+                setCreatorGender(
+                  e.target.value as
+                    | "unspecified"
+                    | "female"
+                    | "male"
+                    | "nonbinary"
+                )
+              }
+              className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-teal-600"
+            >
+              <option value="unspecified">Prefer not to say</option>
+              <option value="female">Female</option>
+              <option value="male">Male</option>
+              <option value="nonbinary">Non-binary</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div>
+            <label className="block text-xs font-semibold text-slate-700">
+              Birth Date (optional)
+            </label>
+            <input
+              type="date"
+              value={creatorBirthDate}
+              onChange={(e) => {
+                setCreatorBirthDate(e.target.value);
+                if (/^\d{4}/.test(e.target.value)) {
+                  setCreatorBirthYear(e.target.value.slice(0, 4));
+                }
+              }}
               className="mt-1 w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm outline-none focus:border-teal-600"
             />
           </div>

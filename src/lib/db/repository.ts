@@ -71,6 +71,7 @@ export interface TreeBundle {
   role: InviteRole;
   cloudMode: boolean;
   mediaToken?: string;
+  shareTokens?: TreeTokenSet | null;
   graph: GraphState;
   components: ComponentCluster[];
   submissions: SubmissionRecord[];
@@ -1008,6 +1009,8 @@ export async function getTreeBundle(
       role,
       cloudMode: false,
       mediaToken: createMediaAccessToken(treeId),
+      shareTokens:
+        role === "admin" ? decryptTreeTokens(record.encryptedTokens) : undefined,
       graph: record.graph,
       components,
       submissions: visibleSubmissions,
@@ -1016,6 +1019,17 @@ export async function getTreeBundle(
 
   const loaded = await loadPostgresGraph(treeId);
   if (!loaded) return null;
+
+  let shareTokens: TreeTokenSet | null | undefined;
+  if (role === "admin") {
+    const db = getDb()!;
+    const [tRow] = await db
+      .select({ encryptedTokens: trees.encryptedTokens })
+      .from(trees)
+      .where(eq(trees.id, treeId))
+      .limit(1);
+    shareTokens = decryptTreeTokens(tRow?.encryptedTokens);
+  }
 
   const components = computeComponents(loaded.graph);
   const visibleSubmissions =
@@ -1028,6 +1042,7 @@ export async function getTreeBundle(
     role,
     cloudMode: true,
     mediaToken: createMediaAccessToken(treeId),
+    shareTokens,
     graph: loaded.graph,
     components,
     submissions: visibleSubmissions,
@@ -1694,7 +1709,7 @@ function extractTokenFromLinkOrRaw(raw: string): string {
 export async function claimTreeForAccount(
   accountId: string,
   adminTokenOrUrl: string
-): Promise<{ treeId: string; title: string }> {
+): Promise<{ treeId: string; title: string; legacyMissingShareLinks?: boolean }> {
   const adminToken = extractTokenFromLinkOrRaw(adminTokenOrUrl);
   const resolved = await resolveInviteToken(adminToken);
   if (!resolved || resolved.role !== "admin") {
@@ -1707,15 +1722,20 @@ export async function claimTreeForAccount(
     const record = store.trees[resolved.treeId];
     if (!record) throw new Error("Tree not found");
     record.ownerAccountId = accountId;
+    const legacyMissingShareLinks = !record.encryptedTokens;
     if (!record.encryptedTokens) {
       record.encryptedTokens = encryptTreeTokens({
         admin: adminToken,
-        contributor: adminToken,
-        viewer: adminToken,
+        contributor: "",
+        viewer: "",
       });
     }
     writeLocalStore(store);
-    return { treeId: resolved.treeId, title: record.graph.title };
+    return {
+      treeId: resolved.treeId,
+      title: record.graph.title,
+      legacyMissingShareLinks,
+    };
   }
 
   const [treeRow] = await db
@@ -1728,36 +1748,27 @@ export async function claimTreeForAccount(
     throw new Error("This tree is already linked to another creator account.");
   }
 
-  // Ensure encryptedTokens holds at least the admin token (or full token set if created after vault support)
-  let nextEncrypted = treeRow.encryptedTokens;
-  if (!nextEncrypted) {
-    const contribToken = generateCapabilityToken();
-    const viewerToken = generateCapabilityToken();
-    await db.insert(inviteLinks).values([
-      {
-        treeId: treeRow.id,
-        tokenHash: hashCapabilityToken(contribToken),
-        role: "contributor",
-      },
-      {
-        treeId: treeRow.id,
-        tokenHash: hashCapabilityToken(viewerToken),
-        role: "viewer",
-      },
-    ]);
-    nextEncrypted = encryptTreeTokens({
+  // Never silently mint duplicate contributor/viewer links for legacy trees
+  // (existing shared links stay active; admins can explicitly rotate links later).
+  const legacyMissingShareLinks = !treeRow.encryptedTokens;
+  const nextEncrypted =
+    treeRow.encryptedTokens ??
+    encryptTreeTokens({
       admin: adminToken,
-      contributor: contribToken,
-      viewer: viewerToken,
+      contributor: "",
+      viewer: "",
     });
-  }
 
   await db
     .update(trees)
     .set({ ownerAccountId: accountId, encryptedTokens: nextEncrypted })
     .where(eq(trees.id, treeRow.id));
 
-  return { treeId: treeRow.id, title: treeRow.title };
+  return {
+    treeId: treeRow.id,
+    title: treeRow.title,
+    legacyMissingShareLinks,
+  };
 }
 
 export async function registerCreatorAccount(
