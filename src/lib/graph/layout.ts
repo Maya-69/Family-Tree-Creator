@@ -431,24 +431,37 @@ export async function buildTreeLayout(
 
         const leftCoord = grid.getCoord(leftPerson);
         const rightCoord = grid.getCoord(rightPerson);
+        const pixelGap = rightPos.x - (leftPos.x + PERSON_CARD_WIDTH);
         const adjacentTiles =
           leftCoord &&
           rightCoord &&
           leftCoord.row === rightCoord.row &&
           rightCoord.col - leftCoord.col === 1;
+        const customPairNearby =
+          Boolean(nodeOverrides?.[leftPerson] || nodeOverrides?.[rightPerson]) &&
+          Math.abs(leftPos.y - rightPos.y) <= PERSON_CARD_HEIGHT &&
+          pixelGap >= 16 &&
+          pixelGap <= 260;
 
-        if (adjacentTiles) {
+        if (nodeOverrides?.[u.id]) {
+          ux = nodeOverrides[u.id].x;
+          uy = nodeOverrides[u.id].y;
+        } else if (adjacentTiles || customPairNearby) {
           ux =
             (leftPos.x + PERSON_CARD_WIDTH + rightPos.x) / 2 -
+            UNION_NODE_SIZE / 2;
+          uy =
+            (leftPos.y + rightPos.y) / 2 +
+            PERSON_CARD_HEIGHT / 2 -
             UNION_NODE_SIZE / 2;
         } else {
           // Place hub cleanly in the corridor right beside the right-side partner card
           ux = rightPos.x - 32 - UNION_NODE_SIZE / 2;
+          uy =
+            (leftPos.y + rightPos.y) / 2 +
+            PERSON_CARD_HEIGHT / 2 -
+            UNION_NODE_SIZE / 2;
         }
-        uy =
-          (leftPos.y + rightPos.y) / 2 +
-          PERSON_CARD_HEIGHT / 2 -
-          UNION_NODE_SIZE / 2;
 
         unionLayouts.push({
           union: u,
@@ -499,6 +512,13 @@ export async function buildTreeLayout(
           color: unionColor,
         });
       }
+    }
+  }
+
+  const rowTotalUnions = new Map<number, number>();
+  for (const ul of unionLayouts) {
+    if (ul.union.childIds.length > 0) {
+      rowTotalUnions.set(ul.row, (rowTotalUnions.get(ul.row) ?? 0) + 1);
     }
   }
 
@@ -607,8 +627,12 @@ export async function buildTreeLayout(
     }
 
     // Route parent union -> each child cleanly through empty corridors
-    const unionLane = rowLaneCount.get(unionRow) ?? 0;
-    rowLaneCount.set(unionRow, unionLane + 1);
+    const unionLane =
+      u.childIds.length > 0 ? rowLaneCount.get(unionRow) ?? 0 : 0;
+    if (u.childIds.length > 0) {
+      rowLaneCount.set(unionRow, unionLane + 1);
+    }
+    const totalRowTracks = rowTotalUnions.get(unionRow) ?? 1;
     for (const cId of u.childIds) {
       const cPos = personPos.get(cId);
       if (!cPos) continue;
@@ -627,7 +651,8 @@ export async function buildTreeLayout(
           maxGridCol,
           unionLane,
           verticalUsage,
-          separateLines
+          separateLines,
+          totalRowTracks
         );
 
       flowEdges.push({

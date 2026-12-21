@@ -331,4 +331,86 @@ describe("buildTreeLayout", () => {
     expect(huge.translateExtent[0][0]).toBe(-2280);
     expect(huge.translateExtent[1][0]).toBe(2780 + PERSON_CARD_WIDTH);
   });
+
+  it("allocates distinct non-wrapping horizontal rail Y tracks for >5 parallel unions in the same row", async () => {
+    const persons = Array.from({ length: 6 }).flatMap((_, i) => [
+      { id: `p_${i}`, treeId: "t6", displayName: `Parent ${i}`, birthYear: 1960 + i, gender: "unspecified" as const, bio: null, photoUrl: null, isLiving: true },
+      { id: `c_${i}`, treeId: "t6", displayName: `Child ${i}`, birthYear: 1990 + i, gender: "unspecified" as const, bio: null, photoUrl: null, isLiving: true },
+    ]);
+    // Every parent connects to BOTH its own child and the next child so all 6 unions emit horizontal crossing rails
+    const unions = Array.from({ length: 6 }).map((_, i) => ({
+      id: `u_${i}`,
+      treeId: "t6",
+      unionType: "marriage" as const,
+      startYear: 1985 + i,
+      partnerIds: [`p_${i}`],
+      childIds: [`c_${i}`, `c_${(i + 1) % 6}`],
+    }));
+    const graph: GraphState = {
+      treeId: "t6",
+      title: "Dense Row Corridors",
+      rootPersonId: "p_0",
+      persons,
+      unions,
+    };
+
+    const { edges, nodes } = await buildTreeLayout(graph, { separateLines: true });
+    const railYs = new Set<number>();
+    for (let i = 0; i < 6; i++) {
+      const eA = edges.find((e) => e.id === `e_u_${i}_c_${i}`);
+      const eB = edges.find((e) => e.id === `e_u_${i}_c_${(i + 1) % 6}`);
+      const wA = (eA?.data as { waypoints?: Waypoint[] } | undefined)?.waypoints;
+      const wB = (eB?.data as { waypoints?: Waypoint[] } | undefined)?.waypoints;
+      const multi = wB && wB.length >= 4 ? wB : wA;
+      expect(multi && multi.length >= 4).toBe(true);
+      railYs.add(Math.round(multi![1].y));
+    }
+    // All 6 parallel unions must get distinct rail Y values (no % 4 wrap collision!)
+    expect(railYs.size).toBe(6);
+
+    // Zero wire segments intersect non-endpoint card boxes
+    const posMap = new Map(
+      nodes.filter((n) => n.type === "personNode").map((n) => [n.id, n.position])
+    );
+    const obstacles = buildCardObstacles(posMap);
+    for (const edge of edges) {
+      const wps = (edge.data as { waypoints?: Waypoint[] } | undefined)?.waypoints ?? [];
+      const ignored = new Set([edge.source, edge.target]);
+      for (let i = 0; i < wps.length - 1; i++) {
+        for (const box of obstacles) {
+          if (ignored.has(box.id)) continue;
+          expect(segmentHitsBox(wps[i], wps[i + 1], box)).toBe(false);
+        }
+      }
+    }
+  });
+
+  it("keeps unionNode hubs centered between custom-dragged partner cards", async () => {
+    const graph: GraphState = {
+      treeId: "t7",
+      title: "Dragged Union Alignment",
+      rootPersonId: "dad",
+      persons: [
+        { id: "dad", treeId: "t7", displayName: "Dad", birthYear: 1968, gender: "male", bio: null, photoUrl: null, isLiving: true },
+        { id: "mom", treeId: "t7", displayName: "Mom", birthYear: 1970, gender: "female", bio: null, photoUrl: null, isLiving: true },
+        { id: "k1", treeId: "t7", displayName: "Kid", birthYear: 1998, gender: "female", bio: null, photoUrl: null, isLiving: true },
+      ],
+      unions: [
+        { id: "u_dm", treeId: "t7", unionType: "marriage", startYear: 1995, partnerIds: ["dad", "mom"], childIds: ["k1"] },
+      ],
+    };
+
+    const { nodes } = await buildTreeLayout(graph, {
+      nodePositionOverrides: {
+        dad: { x: 100, y: 100 },
+        mom: { x: 420, y: 120 },
+      },
+      canEditWires: true,
+    });
+    const unionPos = nodes.find((n) => n.id === "u_dm")!.position;
+    // Expected horizontal midpoint between right edge of Dad (296) and left edge of Mom (420) = 358 -> -9 hub radius = 349
+    expect(Math.round(unionPos.x)).toBe(349);
+    // Expected vertical midpoint between card centers (154) -> -9 hub radius = 145
+    expect(Math.round(unionPos.y)).toBe(145);
+  });
 });

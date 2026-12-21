@@ -150,7 +150,8 @@ export function routeUnionToChildEdge(
   maxGridCol: number,
   laneIdx: number,
   verticalUsage: Map<number, number>,
-  separateLines = true
+  separateLines = true,
+  totalRowTracks = 1
 ): Waypoint[] {
   const sx = unionPos.x + UNION_HUB_SIZE / 2;
   const sy = unionPos.y + UNION_HUB_SIZE;
@@ -178,12 +179,19 @@ export function routeUnionToChildEdge(
     }
   }
 
-  // Solo-parent union ends at unionRow*224 + 180; next row cards start at +276 -> [194..262] gives 24px separated tracks
+  // Solo-parent union ends at unionRow*224 + 180; next row cards start at +276 -> [194..262] gives generous separated tracks
   const minTrackY = Math.max(sy + 12, unionRow * TILE_HEIGHT + 194);
-  const maxTrackY = (unionRow + 1) * TILE_HEIGHT + 40; // 12px above next-row card top (+52)
-  const trackStep = 24;
+  const maxTrackY = Math.max(minTrackY, (unionRow + 1) * TILE_HEIGHT + 40); // 12px above next-row card top (+52)
+  const availSpan = maxTrackY - minTrackY;
+  const effectiveTracks = Math.max(1, totalRowTracks, laneIdx + 1);
+  const dynamicStep =
+    effectiveTracks <= 1
+      ? 0
+      : effectiveTracks <= 4
+        ? Math.min(24, availSpan / (effectiveTracks - 1))
+        : Math.max(6, availSpan / (effectiveTracks - 1));
   const desiredY = separateLines
-    ? minTrackY + (laneIdx % 4) * trackStep
+    ? minTrackY + laneIdx * dynamicStep
     : unionRow * TILE_HEIGHT + 224;
   const exitY = Math.min(maxTrackY, Math.max(sy + 12, desiredY));
 
@@ -207,7 +215,11 @@ export function routeUnionToChildEdge(
   }
 
   // Multi-generation or obstructed route: weave along vertical tile boundary corridor cx
-  const entryOffset = separateLines ? ((laneIdx % 4) - 1.5) * 6 : 0;
+  const entrySpread = Math.min(20, Math.max(1, laneIdx + 1) * 4);
+  const entryWave = laneIdx === 0 ? 0 : (laneIdx % 2 === 1 ? -1 : 1) * Math.ceil(laneIdx / 2);
+  const entryOffset = separateLines
+    ? Math.max(-20, Math.min(20, entryWave * Math.max(4, Math.round(entrySpread / Math.max(1, Math.ceil(laneIdx / 2))))))
+    : 0;
   const entryY = Math.min(ty - 12, childRow * TILE_HEIGHT + 24 + entryOffset);
 
   // Build candidate vertical column-boundary X corridors sorted by shortest detour
@@ -225,7 +237,11 @@ export function routeUnionToChildEdge(
 
   for (const colBoundary of candidateCols) {
     const usedCount = verticalUsage.get(colBoundary) ?? 0;
-    const vOffset = separateLines ? ((usedCount % 4) - 1.5) * 14 : 0;
+    // Alternating non-wrapping offsets inside the 64px tile gap ([-24px .. +24px])
+    const vStep = usedCount === 0 ? 0 : (usedCount % 2 === 1 ? -1 : 1) * Math.ceil(usedCount / 2);
+    const vOffset = separateLines
+      ? Math.max(-24, Math.min(24, vStep * 7))
+      : 0;
     const cx = colBoundary * TILE_WIDTH + vOffset;
 
     const routed: Waypoint[] = [
