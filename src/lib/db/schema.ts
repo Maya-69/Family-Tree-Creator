@@ -57,7 +57,11 @@ export const persons = pgTable("persons", {
   bio: text("bio"),
   photoUrl: text("photo_url"),
   isLiving: boolean("is_living").default(true).notNull(),
+  deathYear: integer("death_year"),
+  deathDate: text("death_date"),
   isPlaceholder: boolean("is_placeholder").default(false).notNull(),
+  isLocked: boolean("is_locked").default(false).notNull(),
+  lastEditedByRole: text("last_edited_by_role"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
@@ -66,8 +70,9 @@ export const unions = pgTable("unions", {
   treeId: uuid("tree_id")
     .notNull()
     .references(() => trees.id, { onDelete: "cascade" }),
-  unionType: text("union_type").default("unknown").notNull(), // 'marriage' | 'partnership' | 'unknown'
+  unionType: text("union_type").default("unknown").notNull(), // 'marriage' | 'partnership' | 'divorced' | 'separated' | 'unknown'
   startYear: integer("start_year"),
+  endYear: integer("end_year"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
 

@@ -124,12 +124,23 @@ export const quickAddNodeSchema = z.object({
   isLiving: z.boolean().default(true),
 });
 
+export const unionTypeSchema = z.enum([
+  "marriage",
+  "partnership",
+  "divorced",
+  "separated",
+  "unknown",
+]);
+
 export const updatePersonSchema = z.object({
   personId: z.string().trim().min(1).max(80),
   displayName: z.string().trim().max(80).default(""),
   isPlaceholder: z.boolean().optional(),
+  isLocked: z.boolean().optional(),
   birthYear: optionalBirthYearSchema,
   birthDate: optionalBirthDateSchema,
+  deathYear: optionalBirthYearSchema,
+  deathDate: optionalBirthDateSchema,
   gender: genderSchema.optional(),
   bio: z.string().trim().max(280).nullable().optional(),
   photoUrl: photoUrlSchema,
@@ -152,6 +163,26 @@ export const adminReviewActionSchema = z.discriminatedUnion("action", [
     anchorPersonId: z.string().trim().min(1),
     relation: anchorRelationSchema,
     sharedParentId: z.string().trim().min(1).nullable().optional(),
+    targetUnionId: z.string().trim().min(1).nullable().optional(),
+  }),
+  z.object({
+    action: z.literal("unlink_persons"),
+    subjectPersonId: z.string().trim().min(1),
+    otherPersonId: z.string().trim().min(1),
+    kind: z.enum(["parent", "partner", "child"]),
+  }),
+  z.object({
+    action: z.literal("reassign_child_union"),
+    childPersonId: z.string().trim().min(1),
+    parentPersonId: z.string().trim().min(1),
+    targetUnionId: z.string().trim().min(1), // union id or "new_solo"
+  }),
+  z.object({
+    action: z.literal("update_union"),
+    unionId: z.string().trim().min(1),
+    unionType: unionTypeSchema,
+    startYear: optionalBirthYearSchema,
+    endYear: optionalBirthYearSchema,
   }),
   z.object({
     action: z.literal("merge_persons"),

@@ -2,7 +2,12 @@ export type InviteRole = "admin" | "contributor" | "viewer";
 
 export type GenderOption = "female" | "male" | "nonbinary" | "unspecified";
 
-export type UnionType = "marriage" | "partnership" | "unknown";
+export type UnionType =
+  | "marriage"
+  | "partnership"
+  | "divorced"
+  | "separated"
+  | "unknown";
 
 export type SubmissionStatus =
   | "auto_linked"
@@ -27,7 +32,11 @@ export interface PersonNode {
   bio: string | null;
   photoUrl: string | null;
   isLiving: boolean;
+  deathYear?: number | null;
+  deathDate?: string | null;
   isPlaceholder?: boolean;
+  isLocked?: boolean;
+  lastEditedByRole?: string | null;
 }
 
 export interface UnionNode {
@@ -35,6 +44,7 @@ export interface UnionNode {
   treeId: string;
   unionType: UnionType;
   startYear: number | null;
+  endYear?: number | null;
   partnerIds: string[];
   childIds: string[];
 }

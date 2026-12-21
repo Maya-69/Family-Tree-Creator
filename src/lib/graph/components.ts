@@ -643,3 +643,150 @@ export function deletePerson(
   working = removeSinglePersonAndPrune(working, personId, true).graph;
   return working;
 }
+
+/**
+ * Detaches a single relationship edge between `subjectId` and `otherId` without
+ * deleting either person node. Prunes unions that become empty or partner-only.
+ */
+export function unlinkRelation(
+  graph: GraphState,
+  subjectId: string,
+  otherId: string,
+  kind: "parent" | "partner" | "child"
+): GraphState {
+  const nextUnions: UnionNode[] = [];
+  let changed = false;
+
+  for (const union of graph.unions) {
+    let partnerIds = [...union.partnerIds];
+    let childIds = [...union.childIds];
+
+    if (kind === "parent" && childIds.includes(subjectId) && partnerIds.includes(otherId)) {
+      changed = true;
+      childIds = childIds.filter((id) => id !== subjectId);
+      if (partnerIds.length > 1) {
+        nextUnions.push({
+          id: makeUnionId({ ...graph, unions: [...graph.unions, ...nextUnions] }),
+          treeId: union.treeId,
+          unionType: "unknown",
+          startYear: null,
+          endYear: null,
+          partnerIds: partnerIds.filter((id) => id !== otherId),
+          childIds: [subjectId],
+        });
+      }
+    } else if (kind === "child" && partnerIds.includes(subjectId) && childIds.includes(otherId)) {
+      changed = true;
+      childIds = childIds.filter((id) => id !== otherId);
+      if (partnerIds.length > 1) {
+        nextUnions.push({
+          id: makeUnionId({ ...graph, unions: [...graph.unions, ...nextUnions] }),
+          treeId: union.treeId,
+          unionType: "unknown",
+          startYear: null,
+          endYear: null,
+          partnerIds: partnerIds.filter((id) => id !== subjectId),
+          childIds: [otherId],
+        });
+      }
+    } else if (kind === "partner" && partnerIds.includes(subjectId) && partnerIds.includes(otherId)) {
+      changed = true;
+      if (childIds.length > 0) {
+        partnerIds = partnerIds.filter((id) => id !== otherId);
+        nextUnions.push({
+          id: makeUnionId({ ...graph, unions: [...graph.unions, ...nextUnions] }),
+          treeId: union.treeId,
+          unionType: "unknown",
+          startYear: null,
+          endYear: null,
+          partnerIds: [otherId],
+          childIds: [],
+        });
+      } else {
+        partnerIds = partnerIds.filter((id) => id !== otherId && id !== subjectId);
+      }
+    }
+
+    const shouldKeep =
+      partnerIds.length >= 2 ||
+      (partnerIds.length >= 1 && childIds.length >= 1) ||
+      childIds.length >= 2;
+    if (shouldKeep) {
+      nextUnions.push({
+        ...union,
+        partnerIds,
+        childIds,
+      });
+    }
+  }
+
+  if (!changed) {
+    throw new Error("No matching relationship found to unlink.");
+  }
+
+  return {
+    ...graph,
+    unions: nextUnions,
+  };
+}
+
+/**
+ * Moves a child node into a different union belonging to `parentPersonId` (or a new solo
+ * union under that parent) so half-siblings and multi-marriage families stay accurate.
+ */
+export function reassignChildToUnion(
+  graph: GraphState,
+  childPersonId: string,
+  parentPersonId: string,
+  targetUnionId: string
+): GraphState {
+  if (!graph.persons.some((p) => p.id === childPersonId)) {
+    throw new Error("Child person not found.");
+  }
+  if (!graph.persons.some((p) => p.id === parentPersonId)) {
+    throw new Error("Parent person not found.");
+  }
+  if (wouldCreateCycle(graph, parentPersonId, childPersonId)) {
+    throw new Error("Invalid move: would create an ancestor cycle.");
+  }
+
+  const nextUnions: UnionNode[] = [];
+  for (const u of graph.unions) {
+    const filteredChildren = u.childIds.filter((id) => id !== childPersonId);
+    const keep =
+      u.partnerIds.length >= 2 ||
+      (u.partnerIds.length >= 1 && filteredChildren.length >= 1) ||
+      filteredChildren.length >= 2;
+    if (keep) {
+      nextUnions.push({
+        ...u,
+        childIds: filteredChildren,
+      });
+    }
+  }
+
+  if (targetUnionId === "new_solo") {
+    nextUnions.push({
+      id: makeUnionId({ ...graph, unions: nextUnions }),
+      treeId: graph.treeId,
+      unionType: "unknown",
+      startYear: null,
+      endYear: null,
+      partnerIds: [parentPersonId],
+      childIds: [childPersonId],
+    });
+  } else {
+    const target = nextUnions.find((u) => u.id === targetUnionId);
+    if (!target || !target.partnerIds.includes(parentPersonId)) {
+      throw new Error("Target union not found for the selected parent.");
+    }
+    if (!target.childIds.includes(childPersonId)) {
+      target.childIds.push(childPersonId);
+    }
+  }
+
+  return {
+    ...graph,
+    unions: nextUnions,
+  };
+}

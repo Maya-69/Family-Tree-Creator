@@ -8,9 +8,11 @@ import {
   Edit3,
   Eraser,
   Link2,
+  Lock,
   Plus,
   Sparkles,
   Trash2,
+  Unlink,
   UserCheck,
   Users,
   X,
@@ -33,6 +35,7 @@ import type {
   GraphState,
   InviteRole,
   PersonNode,
+  UnionType,
 } from "@/lib/graph/types";
 
 interface PersonDrawerProps {
@@ -56,16 +59,36 @@ interface PersonDrawerProps {
     displayName: string;
     birthYear: number | null;
     birthDate: string | null;
+    deathYear?: number | null;
+    deathDate?: string | null;
     gender: GenderOption;
     bio: string | null;
     photoUrl?: string | null;
     isLiving: boolean;
+    isLocked?: boolean;
   }) => Promise<void>;
   onLinkPerson?: (
     subjectId: string,
     anchorId: string,
-    relation: AnchorRelationType
+    relation: AnchorRelationType,
+    options?: { sharedParentId?: string | null; targetUnionId?: string | null }
   ) => Promise<void>;
+  onUnlinkPerson?: (
+    subjectId: string,
+    otherId: string,
+    kind: "parent" | "partner" | "child"
+  ) => Promise<void>;
+  onReassignChildUnion?: (
+    childPersonId: string,
+    parentPersonId: string,
+    targetUnionId: string
+  ) => Promise<void>;
+  onUpdateUnion?: (payload: {
+    unionId: string;
+    unionType: UnionType;
+    startYear: number | null;
+    endYear: number | null;
+  }) => Promise<void>;
   onClearPerson?: (personId: string) => Promise<void>;
   onDeletePerson?: (
     personId: string,
@@ -88,14 +111,25 @@ export function PersonDrawer({
   onQuickAdd,
   onUpdatePerson,
   onLinkPerson,
+  onUnlinkPerson,
+  onReassignChildUnion,
+  onUpdateUnion,
   onClearPerson,
   onDeletePerson,
 }: PersonDrawerProps) {
   const [linkTargetId, setLinkTargetId] = useState("");
   const [linkRelation, setLinkRelation] =
     useState<AnchorRelationType>("child_of_anchor");
+  const [linkSharedParentId, setLinkSharedParentId] = useState("");
+  const [linkTargetUnionId, setLinkTargetUnionId] = useState("");
   const [linking, setLinking] = useState(false);
   const [linkError, setLinkError] = useState<string | null>(null);
+  const [relBusy, setRelBusy] = useState(false);
+  const [relError, setRelError] = useState<string | null>(null);
+  const [editingUnionId, setEditingUnionId] = useState<string | null>(null);
+  const [unionDraftType, setUnionDraftType] = useState<UnionType>("marriage");
+  const [unionDraftStart, setUnionDraftStart] = useState("");
+  const [unionDraftEnd, setUnionDraftEnd] = useState("");
 
   const [deletePanel, setDeletePanel] = useState<"closed" | "menu" | "clear" | "delete">("closed");
   const [deleting, setDeleting] = useState(false);
@@ -121,6 +155,10 @@ export function PersonDrawer({
   const [editBirthYear, setEditBirthYear] = useState(
     person?.birthYear ? String(person.birthYear) : ""
   );
+  const [editDeathDate, setEditDeathDate] = useState(person?.deathDate ?? "");
+  const [editDeathYear, setEditDeathYear] = useState(
+    person?.deathYear ? String(person.deathYear) : ""
+  );
   const [editGender, setEditGender] = useState<GenderOption>(
     person?.gender ?? "unspecified"
   );
@@ -130,6 +168,7 @@ export function PersonDrawer({
   );
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [editIsLiving, setEditIsLiving] = useState(person?.isLiving ?? true);
+  const [editIsLocked, setEditIsLocked] = useState(Boolean(person?.isLocked));
   const [savingEdit, setSavingEdit] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
 
@@ -189,6 +228,8 @@ export function PersonDrawer({
       setEditName("");
       setEditBirthDate("");
       setEditBirthYear("");
+      setEditDeathDate("");
+      setEditDeathYear("");
       setEditGender("unspecified");
       setEditBio("");
       setEditPhotoUrl(null);
@@ -217,15 +258,76 @@ export function PersonDrawer({
   }
   const canEditThisNode =
     role === "admin" ||
-    (role === "contributor" && (Boolean(person.isPlaceholder) || blankNode));
+    (role === "contributor" &&
+      !person.isLocked &&
+      (Boolean(person.isPlaceholder) || blankNode));
+
+  // Candidate shared parents / unions for Admin Connect
+  const linkTargetParentOptions: PersonNode[] = [];
+  if (linkTargetId && linkRelation === "sibling_of_anchor") {
+    for (const u of graph.unions) {
+      if (!u.childIds.includes(linkTargetId)) continue;
+      for (const pid of u.partnerIds) {
+        const p = personMap.get(pid);
+        if (p && !linkTargetParentOptions.some((x) => x.id === p.id)) {
+          linkTargetParentOptions.push(p);
+        }
+      }
+    }
+  }
+  const linkTargetUnionOptions =
+    linkTargetId && linkRelation === "child_of_anchor"
+      ? graph.unions.filter((u) => u.partnerIds.includes(linkTargetId))
+      : [];
+
+  // Existing parent unions for post-add half-sibling / union reassignment
+  const currentChildUnion = graph.unions.find((u) => u.childIds.includes(person.id));
+  const candidateParentUnions = currentChildUnion
+    ? currentChildUnion.partnerIds.flatMap((pid) => {
+        const parent = personMap.get(pid);
+        const parentLabel = parent ? resolveDisplayTitle(graph, parent, kinshipLang) : "Parent";
+        const unionsForParent = graph.unions
+          .filter((u) => u.partnerIds.includes(pid))
+          .map((u) => {
+            const coParents = u.partnerIds
+              .filter((id) => id !== pid)
+              .map((id) => personMap.get(id))
+              .filter((p): p is PersonNode => Boolean(p))
+              .map((p) => resolveDisplayTitle(graph, p, kinshipLang));
+            return {
+              parentId: pid,
+              unionId: u.id,
+              label:
+                coParents.length > 0
+                  ? `${parentLabel} & ${coParents.join(", ")}`
+                  : `${parentLabel} (solo)`,
+              isCurrent: u.id === currentChildUnion.id,
+            };
+          });
+        return [
+          ...unionsForParent,
+          {
+            parentId: pid,
+            unionId: "new_solo",
+            label: `${parentLabel} (new solo / different partner)`,
+            isCurrent: false,
+          },
+        ];
+      })
+    : [];
 
   async function handleAdminBridge() {
     if (!person || !linkTargetId || !onLinkPerson) return;
     setLinking(true);
     setLinkError(null);
     try {
-      await onLinkPerson(person.id, linkTargetId, linkRelation);
+      await onLinkPerson(person.id, linkTargetId, linkRelation, {
+        sharedParentId: linkSharedParentId || null,
+        targetUnionId: linkTargetUnionId || null,
+      });
       setLinkTargetId("");
+      setLinkSharedParentId("");
+      setLinkTargetUnionId("");
     } catch (err) {
       setLinkError(err instanceof Error ? err.message : "Could not link.");
     } finally {
@@ -241,6 +343,13 @@ export function PersonDrawer({
       : editBirthDate && /^\d{4}/.test(editBirthDate)
         ? Number(editBirthDate.slice(0, 4))
         : null;
+    const dyr = editIsLiving
+      ? null
+      : editDeathYear.trim()
+        ? Number(editDeathYear.trim())
+        : editDeathDate && /^\d{4}/.test(editDeathDate)
+          ? Number(editDeathDate.slice(0, 4))
+          : null;
 
     setSavingEdit(true);
     setEditError(null);
@@ -250,10 +359,13 @@ export function PersonDrawer({
         displayName: editName.trim(),
         birthYear: yr,
         birthDate: editBirthDate.trim() || null,
+        deathYear: dyr,
+        deathDate: editIsLiving ? null : editDeathDate.trim() || null,
         gender: editGender,
         bio: editBio.trim() || null,
         photoUrl: editPhotoUrl,
         isLiving: editIsLiving,
+        isLocked: role === "admin" ? editIsLocked : undefined,
       });
       setEditing(false);
     } catch (err) {
@@ -317,8 +429,29 @@ export function PersonDrawer({
                 : person.birthYear
                   ? `Born ${person.birthYear}`
                   : "Birth year not listed"}
-              {!person.isLiving ? " · In loving memory" : ""}
+              {!person.isLiving
+                ? person.deathDate
+                  ? ` · Died ${person.deathDate}`
+                  : person.deathYear
+                    ? ` · Died ${person.deathYear}`
+                    : " · In loving memory"
+                : ""}
             </p>
+            {(person.isLocked || person.lastEditedByRole === "contributor") && (
+              <div className="mt-1 flex flex-wrap gap-1">
+                {person.isLocked && (
+                  <span className="inline-flex items-center gap-0.5 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
+                    <Lock className="h-2.5 w-2.5" />
+                    Locked by admin
+                  </span>
+                )}
+                {person.lastEditedByRole === "contributor" && (
+                  <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-800 ring-1 ring-amber-200/80">
+                    Edited by family contributor
+                  </span>
+                )}
+              </div>
+            )}
           </div>
         </div>
         <button
@@ -487,6 +620,42 @@ export function PersonDrawer({
             />
             In loving memory
           </label>
+          {!editIsLiving && (
+            <div className="grid grid-cols-2 gap-1.5">
+              <input
+                type="date"
+                value={editDeathDate}
+                onChange={(e) => {
+                  setEditDeathDate(e.target.value);
+                  if (/^\d{4}/.test(e.target.value)) {
+                    setEditDeathYear(e.target.value.slice(0, 4));
+                  }
+                }}
+                aria-label="Death date"
+                className="rounded-xl border border-slate-200 bg-white px-2 py-1.5 text-[11px]"
+              />
+              <input
+                type="number"
+                min={1000}
+                max={new Date().getFullYear() + 1}
+                value={editDeathYear}
+                onChange={(e) => setEditDeathYear(e.target.value)}
+                placeholder="Passing year"
+                className="rounded-xl border border-slate-200 bg-white px-2 py-1.5 text-xs"
+              />
+            </div>
+          )}
+          {role === "admin" && (
+            <label className="flex items-center gap-2 text-xs text-slate-700">
+              <input
+                type="checkbox"
+                checked={editIsLocked}
+                onChange={(e) => setEditIsLocked(e.target.checked)}
+                className="h-3.5 w-3.5 rounded accent-slate-800"
+              />
+              Lock node (prevent contributor edits)
+            </label>
+          )}
           {editError && <p className="text-xs text-rose-600">{editError}</p>}
           <div className="flex gap-2">
             <button
@@ -667,12 +836,33 @@ export function PersonDrawer({
 
       {/* Immediate Family Links */}
       <div className="mt-5 space-y-3">
+        {relError && (
+          <p className="rounded-xl bg-rose-50 px-2.5 py-1.5 text-xs text-rose-700">
+            {relError}
+          </p>
+        )}
         <RelationGroup
           title="Parents"
           items={parents}
           graph={graph}
           duplicateNames={duplicateNames}
           onSelect={onSelectPerson}
+          onUnlink={
+            role === "admin" && onUnlinkPerson
+              ? async (otherId) => {
+                  setRelBusy(true);
+                  setRelError(null);
+                  try {
+                    await onUnlinkPerson(person.id, otherId, "parent");
+                  } catch (err) {
+                    setRelError(err instanceof Error ? err.message : "Unlink failed.");
+                  } finally {
+                    setRelBusy(false);
+                  }
+                }
+              : undefined
+          }
+          busy={relBusy}
         />
         <RelationGroup
           title="Spouse / Partner"
@@ -680,14 +870,208 @@ export function PersonDrawer({
           graph={graph}
           duplicateNames={duplicateNames}
           onSelect={onSelectPerson}
+          onUnlink={
+            role === "admin" && onUnlinkPerson
+              ? async (otherId) => {
+                  setRelBusy(true);
+                  setRelError(null);
+                  try {
+                    await onUnlinkPerson(person.id, otherId, "partner");
+                  } catch (err) {
+                    setRelError(err instanceof Error ? err.message : "Unlink failed.");
+                  } finally {
+                    setRelBusy(false);
+                  }
+                }
+              : undefined
+          }
+          busy={relBusy}
         />
+        {role === "admin" && onUpdateUnion && partners.length > 0 && (
+          <div className="space-y-1.5">
+            {graph.unions
+              .filter(
+                (u) =>
+                  u.partnerIds.includes(person.id) && u.partnerIds.length >= 2
+              )
+              .map((u) => {
+                const partnerNames = u.partnerIds
+                  .filter((id) => id !== person.id)
+                  .map((id) => personMap.get(id))
+                  .filter((p): p is PersonNode => Boolean(p))
+                  .map((p) => resolveDisplayTitle(graph, p, kinshipLang))
+                  .join(", ");
+                const isOpen = editingUnionId === u.id;
+                const years =
+                  u.startYear || u.endYear
+                    ? ` · ${u.startYear ?? "?"}–${u.endYear ?? ""}`
+                    : "";
+                return (
+                  <div
+                    key={u.id}
+                    className="rounded-xl border border-slate-200/80 bg-slate-50/70 px-2.5 py-2 text-[11px]"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate font-medium text-slate-700">
+                        Union with {partnerNames}:{" "}
+                        <span className="capitalize">{u.unionType}</span>
+                        {years}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (isOpen) {
+                            setEditingUnionId(null);
+                          } else {
+                            setEditingUnionId(u.id);
+                            setUnionDraftType(u.unionType);
+                            setUnionDraftStart(u.startYear ? String(u.startYear) : "");
+                            setUnionDraftEnd(u.endYear ? String(u.endYear) : "");
+                          }
+                        }}
+                        className="shrink-0 font-semibold text-teal-800 hover:underline"
+                      >
+                        {isOpen ? "Close" : "Edit"}
+                      </button>
+                    </div>
+                    {isOpen && (
+                      <div className="mt-2 space-y-1.5">
+                        <div className="grid grid-cols-3 gap-1.5">
+                          <select
+                            value={unionDraftType}
+                            onChange={(e) =>
+                              setUnionDraftType(e.target.value as UnionType)
+                            }
+                            className="rounded-lg border border-slate-200 bg-white px-1.5 py-1 text-[11px]"
+                          >
+                            <option value="marriage">Married</option>
+                            <option value="partnership">Partnership</option>
+                            <option value="divorced">Divorced</option>
+                            <option value="separated">Separated</option>
+                            <option value="unknown">Unknown</option>
+                          </select>
+                          <input
+                            type="number"
+                            value={unionDraftStart}
+                            onChange={(e) => setUnionDraftStart(e.target.value)}
+                            placeholder="Start yr"
+                            className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px]"
+                          />
+                          <input
+                            type="number"
+                            value={unionDraftEnd}
+                            onChange={(e) => setUnionDraftEnd(e.target.value)}
+                            placeholder="End yr"
+                            className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px]"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          disabled={relBusy}
+                          onClick={async () => {
+                            setRelBusy(true);
+                            setRelError(null);
+                            try {
+                              await onUpdateUnion({
+                                unionId: u.id,
+                                unionType: unionDraftType,
+                                startYear: unionDraftStart.trim()
+                                  ? Number(unionDraftStart.trim())
+                                  : null,
+                                endYear: unionDraftEnd.trim()
+                                  ? Number(unionDraftEnd.trim())
+                                  : null,
+                              });
+                              setEditingUnionId(null);
+                            } catch (err) {
+                              setRelError(
+                                err instanceof Error
+                                  ? err.message
+                                  : "Could not save union."
+                              );
+                            } finally {
+                              setRelBusy(false);
+                            }
+                          }}
+                          className="w-full rounded-lg bg-teal-700 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-teal-800 disabled:opacity-50"
+                        >
+                          Save Union Details
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+          </div>
+        )}
         <RelationGroup
           title="Children"
           items={children}
           graph={graph}
           duplicateNames={duplicateNames}
           onSelect={onSelectPerson}
+          onUnlink={
+            role === "admin" && onUnlinkPerson
+              ? async (otherId) => {
+                  setRelBusy(true);
+                  setRelError(null);
+                  try {
+                    await onUnlinkPerson(person.id, otherId, "child");
+                  } catch (err) {
+                    setRelError(err instanceof Error ? err.message : "Unlink failed.");
+                  } finally {
+                    setRelBusy(false);
+                  }
+                }
+              : undefined
+          }
+          busy={relBusy}
         />
+
+        {role === "admin" &&
+          onReassignChildUnion &&
+          candidateParentUnions.length > 1 && (
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 text-[11px]">
+              <p className="font-semibold text-slate-700">
+                Parent Union / Half-Sibling Placement
+              </p>
+              <select
+                defaultValue=""
+                disabled={relBusy}
+                onChange={async (e) => {
+                  const raw = e.target.value;
+                  if (!raw) return;
+                  const [parentId, unionId] = raw.split("::");
+                  if (!parentId || !unionId) return;
+                  setRelBusy(true);
+                  setRelError(null);
+                  try {
+                    await onReassignChildUnion(person.id, parentId, unionId);
+                  } catch (err) {
+                    setRelError(
+                      err instanceof Error ? err.message : "Could not move child."
+                    );
+                  } finally {
+                    setRelBusy(false);
+                    e.target.value = "";
+                  }
+                }}
+                className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px]"
+              >
+                <option value="">Move to a different parent union...</option>
+                {candidateParentUnions
+                  .filter((opt) => !opt.isCurrent)
+                  .map((opt) => (
+                    <option
+                      key={`${opt.parentId}::${opt.unionId}`}
+                      value={`${opt.parentId}::${opt.unionId}`}
+                    >
+                      {opt.label}
+                    </option>
+                  ))}
+              </select>
+            </div>
+          )}
       </div>
 
       {/* Admin manual bridge tool */}
@@ -700,9 +1084,11 @@ export function PersonDrawer({
           <div className="mt-2.5 space-y-2">
             <select
               value={linkRelation}
-              onChange={(e) =>
-                setLinkRelation(e.target.value as AnchorRelationType)
-              }
+              onChange={(e) => {
+                setLinkRelation(e.target.value as AnchorRelationType);
+                setLinkSharedParentId("");
+                setLinkTargetUnionId("");
+              }}
               className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-800"
             >
               <option value="child_of_anchor">
@@ -721,7 +1107,11 @@ export function PersonDrawer({
 
             <select
               value={linkTargetId}
-              onChange={(e) => setLinkTargetId(e.target.value)}
+              onChange={(e) => {
+                setLinkTargetId(e.target.value);
+                setLinkSharedParentId("");
+                setLinkTargetUnionId("");
+              }}
               className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-800"
             >
               <option value="">Choose person in tree...</option>
@@ -733,6 +1123,46 @@ export function PersonDrawer({
                   </option>
                 ))}
             </select>
+
+            {linkRelation === "sibling_of_anchor" &&
+              linkTargetParentOptions.length > 1 && (
+                <select
+                  value={linkSharedParentId}
+                  onChange={(e) => setLinkSharedParentId(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-800"
+                >
+                  <option value="">Full sibling (share both parents)</option>
+                  {linkTargetParentOptions.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      Half-sibling (share only {resolveDisplayTitle(graph, p, kinshipLang)})
+                    </option>
+                  ))}
+                </select>
+              )}
+
+            {linkRelation === "child_of_anchor" &&
+              linkTargetUnionOptions.length > 0 && (
+                <select
+                  value={linkTargetUnionId}
+                  onChange={(e) => setLinkTargetUnionId(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-800"
+                >
+                  <option value="">Default parent union</option>
+                  {linkTargetUnionOptions.map((u) => {
+                    const co = u.partnerIds
+                      .filter((id) => id !== linkTargetId)
+                      .map((id) => personMap.get(id))
+                      .filter((p): p is PersonNode => Boolean(p))
+                      .map((p) => resolveDisplayTitle(graph, p, kinshipLang));
+                    return (
+                      <option key={u.id} value={u.id}>
+                        {co.length > 0 ? `With ${co.join(", ")}` : "Existing solo union"}
+                      </option>
+                    );
+                  })}
+                  <option value="new_solo">New solo / different partner</option>
+                </select>
+              )}
 
             {linkError && (
               <p className="text-xs font-medium text-rose-600">{linkError}</p>
@@ -895,12 +1325,16 @@ function RelationGroup({
   graph,
   duplicateNames,
   onSelect,
+  onUnlink,
+  busy = false,
 }: {
   title: string;
   items: PersonNode[];
   graph: GraphState;
   duplicateNames: Set<string>;
   onSelect: (id: string) => void;
+  onUnlink?: (id: string) => Promise<void>;
+  busy?: boolean;
 }) {
   if (items.length === 0) return null;
 
@@ -921,15 +1355,31 @@ function RelationGroup({
               describePersonContext(graph, item).relationText
             : null;
           return (
-            <button
+            <div
               key={item.id}
-              type="button"
-              onClick={() => onSelect(item.id)}
-              className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-800 hover:border-teal-400 hover:bg-teal-50"
+              className="inline-flex items-center overflow-hidden rounded-xl border border-slate-200 bg-slate-50"
             >
-              {itemTitle}
-              {hint ? ` (${hint})` : ""}
-            </button>
+              <button
+                type="button"
+                onClick={() => onSelect(item.id)}
+                className="px-2.5 py-1.5 text-xs font-medium text-slate-800 hover:bg-teal-50 hover:text-teal-900"
+              >
+                {itemTitle}
+                {hint ? ` (${hint})` : ""}
+              </button>
+              {onUnlink && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void onUnlink(item.id)}
+                  title={`Unlink ${itemTitle}`}
+                  aria-label={`Unlink ${itemTitle}`}
+                  className="border-l border-slate-200 px-1.5 py-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-40"
+                >
+                  <Unlink className="h-3 w-3" />
+                </button>
+              )}
+            </div>
           );
         })}
       </div>

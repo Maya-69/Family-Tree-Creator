@@ -963,10 +963,13 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
                 displayName: string;
                 birthYear: number | null;
                 birthDate: string | null;
+                deathYear?: number | null;
+                deathDate?: string | null;
                 gender: GenderOption;
                 bio: string | null;
                 photoUrl?: string | null;
                 isLiving: boolean;
+                isLocked?: boolean;
               }) => {
                 const res = await fetch(`/api/trees/${token}/person`, {
                   method: "PATCH",
@@ -986,13 +989,50 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
             ? async (
                 subjectPersonId: string,
                 anchorPersonId: string,
-                relation: AnchorRelationType
+                relation: AnchorRelationType,
+                options?: { sharedParentId?: string | null; targetUnionId?: string | null }
               ) => {
                 await handleAdminAction({
                   action: "link_persons",
                   subjectPersonId,
                   anchorPersonId,
                   relation,
+                  sharedParentId: options?.sharedParentId ?? null,
+                  targetUnionId: options?.targetUnionId ?? null,
+                });
+              }
+            : undefined
+        }
+        onUnlinkPerson={
+          bundle.role === "admin"
+            ? async (subjectPersonId, otherPersonId, kind) => {
+                await handleAdminAction({
+                  action: "unlink_persons",
+                  subjectPersonId,
+                  otherPersonId,
+                  kind,
+                });
+              }
+            : undefined
+        }
+        onReassignChildUnion={
+          bundle.role === "admin"
+            ? async (childPersonId, parentPersonId, targetUnionId) => {
+                await handleAdminAction({
+                  action: "reassign_child_union",
+                  childPersonId,
+                  parentPersonId,
+                  targetUnionId,
+                });
+              }
+            : undefined
+        }
+        onUpdateUnion={
+          bundle.role === "admin"
+            ? async (payload) => {
+                await handleAdminAction({
+                  action: "update_union",
+                  ...payload,
                 });
               }
             : undefined

@@ -8,6 +8,8 @@ import {
   connectRelation,
   deletePerson,
   mergePersons,
+  reassignChildToUnion,
+  unlinkRelation,
 } from "@/lib/graph/components";
 import { wouldCreateCycle } from "@/lib/graph/cycle";
 import { resolveDisplayTitle } from "@/lib/graph/labels";
@@ -831,13 +833,18 @@ async function loadPostgresGraph(treeId: string): Promise<{
       bio: p.bio,
       photoUrl: p.photoUrl,
       isLiving: p.isLiving,
+      deathYear: p.deathYear,
+      deathDate: p.deathDate,
       isPlaceholder: p.isPlaceholder,
+      isLocked: p.isLocked,
+      lastEditedByRole: p.lastEditedByRole,
     })),
     unions: unionRows.map((u) => ({
       id: u.id,
       treeId: u.treeId,
       unionType: u.unionType as UnionNode["unionType"],
       startYear: u.startYear,
+      endYear: u.endYear,
       partnerIds: partnerMap.get(u.id) ?? [],
       childIds: childMap.get(u.id) ?? [],
     })),
@@ -898,7 +905,11 @@ async function syncGraphInTx(
       old.bio !== p.bio ||
       old.photoUrl !== p.photoUrl ||
       old.isLiving !== p.isLiving ||
-      Boolean(old.isPlaceholder) !== Boolean(p.isPlaceholder)
+      old.deathYear !== (p.deathYear ?? null) ||
+      old.deathDate !== (p.deathDate ?? null) ||
+      Boolean(old.isPlaceholder) !== Boolean(p.isPlaceholder) ||
+      Boolean(old.isLocked) !== Boolean(p.isLocked) ||
+      (old.lastEditedByRole ?? null) !== (p.lastEditedByRole ?? null)
     );
   });
   const removedIds = prevGraph.persons
@@ -920,7 +931,11 @@ async function syncGraphInTx(
           bio: p.bio,
           photoUrl: p.photoUrl,
           isLiving: p.isLiving,
+          deathYear: p.deathYear ?? null,
+          deathDate: p.deathDate ?? null,
           isPlaceholder: Boolean(p.isPlaceholder),
+          isLocked: Boolean(p.isLocked),
+          lastEditedByRole: p.lastEditedByRole ?? null,
         }))
       )
     );
@@ -937,7 +952,11 @@ async function syncGraphInTx(
           bio: p.bio,
           photoUrl: p.photoUrl,
           isLiving: p.isLiving,
+          deathYear: p.deathYear ?? null,
+          deathDate: p.deathDate ?? null,
           isPlaceholder: Boolean(p.isPlaceholder),
+          isLocked: Boolean(p.isLocked),
+          lastEditedByRole: p.lastEditedByRole ?? null,
         })
         .where(eq(persons.id, p.id))
     );
@@ -958,6 +977,7 @@ async function syncGraphInTx(
       treeId,
       unionType: u.unionType,
       startYear: u.startYear,
+      endYear: u.endYear ?? null,
     }));
     await tx.insert(unions).values(unionRowsToInsert);
 
@@ -1213,7 +1233,10 @@ export async function performAdminReview(
         action.subjectPersonId,
         action.anchorPersonId,
         action.relation,
-        { sharedParentId: action.sharedParentId }
+        {
+          sharedParentId: action.sharedParentId,
+          targetUnionId: action.targetUnionId,
+        }
       );
       const mainIds = new Set(
         computeComponents(record.graph).find((c) => c.isMain)?.personIds ?? []
@@ -1226,6 +1249,38 @@ export async function performAdminReview(
           s.status = "approved";
         }
       }
+      writeLocalStore(store);
+      return;
+    }
+
+    if (action.action === "unlink_persons") {
+      record.graph = unlinkRelation(
+        record.graph,
+        action.subjectPersonId,
+        action.otherPersonId,
+        action.kind
+      );
+      writeLocalStore(store);
+      return;
+    }
+
+    if (action.action === "reassign_child_union") {
+      record.graph = reassignChildToUnion(
+        record.graph,
+        action.childPersonId,
+        action.parentPersonId,
+        action.targetUnionId
+      );
+      writeLocalStore(store);
+      return;
+    }
+
+    if (action.action === "update_union") {
+      const union = record.graph.unions.find((u) => u.id === action.unionId);
+      if (!union) throw new Error("Union not found");
+      union.unionType = action.unionType;
+      union.startYear = action.startYear ?? null;
+      union.endYear = action.endYear ?? null;
       writeLocalStore(store);
       return;
     }
@@ -1344,7 +1399,10 @@ export async function performAdminReview(
       action.subjectPersonId,
       action.anchorPersonId,
       action.relation,
-      { sharedParentId: action.sharedParentId }
+      {
+        sharedParentId: action.sharedParentId,
+        targetUnionId: action.targetUnionId,
+      }
     );
     const mainIds = new Set(
       computeComponents(nextGraph).find((c) => c.isMain)?.personIds ?? []
@@ -1380,6 +1438,75 @@ export async function performAdminReview(
         );
       }
       await Promise.all(ops);
+    });
+    return;
+  }
+
+  if (action.action === "unlink_persons") {
+    const nextGraph = unlinkRelation(
+      loaded.graph,
+      action.subjectPersonId,
+      action.otherPersonId,
+      action.kind
+    );
+    await db!.transaction(async (tx) => {
+      await syncGraphInTx(tx, treeId, loaded.graph, nextGraph);
+      await tx.insert(auditLogs).values({
+        treeId,
+        actorRole: "admin",
+        action: "unlink_persons",
+        snapshotJson: {
+          subjectPersonId: action.subjectPersonId,
+          otherPersonId: action.otherPersonId,
+          kind: action.kind,
+        },
+      });
+    });
+    return;
+  }
+
+  if (action.action === "reassign_child_union") {
+    const nextGraph = reassignChildToUnion(
+      loaded.graph,
+      action.childPersonId,
+      action.parentPersonId,
+      action.targetUnionId
+    );
+    await db!.transaction(async (tx) => {
+      await syncGraphInTx(tx, treeId, loaded.graph, nextGraph);
+      await tx.insert(auditLogs).values({
+        treeId,
+        actorRole: "admin",
+        action: "reassign_child_union",
+        snapshotJson: {
+          childPersonId: action.childPersonId,
+          parentPersonId: action.parentPersonId,
+          targetUnionId: action.targetUnionId,
+        },
+      });
+    });
+    return;
+  }
+
+  if (action.action === "update_union") {
+    await db!
+      .update(unions)
+      .set({
+        unionType: action.unionType,
+        startYear: action.startYear ?? null,
+        endYear: action.endYear ?? null,
+      })
+      .where(and(eq(unions.id, action.unionId), eq(unions.treeId, treeId)));
+    await db!.insert(auditLogs).values({
+      treeId,
+      actorRole: "admin",
+      action: "update_union",
+      snapshotJson: {
+        unionId: action.unionId,
+        unionType: action.unionType,
+        startYear: action.startYear ?? null,
+        endYear: action.endYear ?? null,
+      },
     });
     return;
   }
@@ -1642,6 +1769,9 @@ export async function updatePersonDetails(
     if (!record) throw new Error("Tree not found");
     const target = record.graph.persons.find((p) => p.id === input.personId);
     if (!target) throw new Error("Person not found");
+    if (actorRole !== "admin" && target.isLocked) {
+      throw new Error("This node is locked by the tree creator.");
+    }
     if (actorRole !== "admin" && !target.isPlaceholder) {
       throw new Error("Only the tree creator can edit non-placeholder profiles.");
     }
@@ -1649,14 +1779,26 @@ export async function updatePersonDetails(
     const isBlank = trimmedName.length === 0;
     target.displayName = trimmedName;
     target.isPlaceholder = isBlank ? true : input.isPlaceholder ?? false;
+    if (actorRole === "admin" && input.isLocked !== undefined) {
+      target.isLocked = input.isLocked;
+    }
     if (input.birthDate !== undefined) target.birthDate = input.birthDate;
     if (input.birthYear !== undefined || input.birthDate !== undefined) {
       target.birthYear = deriveBirthYear(input.birthYear, input.birthDate ?? target.birthDate);
+    }
+    if (input.deathDate !== undefined) target.deathDate = input.deathDate;
+    if (input.deathYear !== undefined || input.deathDate !== undefined) {
+      target.deathYear = deriveBirthYear(input.deathYear, input.deathDate ?? target.deathDate);
     }
     if (input.gender !== undefined) target.gender = input.gender;
     if (input.bio !== undefined) target.bio = input.bio;
     if (input.photoUrl !== undefined) target.photoUrl = input.photoUrl;
     if (input.isLiving !== undefined) target.isLiving = input.isLiving;
+    if (target.isLiving) {
+      target.deathDate = null;
+      target.deathYear = null;
+    }
+    target.lastEditedByRole = actorRole;
     writeLocalStore(store);
     return;
   }
@@ -1667,6 +1809,9 @@ export async function updatePersonDetails(
     .where(and(eq(persons.id, input.personId), eq(persons.treeId, treeId)))
     .limit(1);
   if (!existing) throw new Error("Person not found");
+  if (actorRole !== "admin" && existing.isLocked) {
+    throw new Error("This node is locked by the tree creator.");
+  }
   if (actorRole !== "admin" && !existing.isPlaceholder) {
     throw new Error("Only the tree creator can edit non-placeholder profiles.");
   }
@@ -1677,6 +1822,17 @@ export async function updatePersonDetails(
     input.birthYear !== undefined || input.birthDate !== undefined
       ? deriveBirthYear(input.birthYear, nextBirthDate)
       : existing.birthYear;
+  const nextIsLiving = input.isLiving ?? existing.isLiving;
+  const nextDeathDate = nextIsLiving
+    ? null
+    : input.deathDate !== undefined
+      ? input.deathDate
+      : existing.deathDate;
+  const nextDeathYear = nextIsLiving
+    ? null
+    : input.deathYear !== undefined || input.deathDate !== undefined
+      ? deriveBirthYear(input.deathYear, nextDeathDate)
+      : existing.deathYear;
 
   const trimmedName = input.displayName.trim();
   const isBlank = trimmedName.length === 0;
@@ -1686,12 +1842,19 @@ export async function updatePersonDetails(
     .set({
       displayName: trimmedName,
       isPlaceholder: isBlank ? true : input.isPlaceholder ?? false,
+      isLocked:
+        actorRole === "admin" && input.isLocked !== undefined
+          ? input.isLocked
+          : existing.isLocked,
       birthDate: nextBirthDate,
       birthYear: nextBirthYear,
+      deathDate: nextDeathDate,
+      deathYear: nextDeathYear,
       gender: input.gender ?? existing.gender,
       bio: input.bio !== undefined ? input.bio : existing.bio,
       photoUrl: input.photoUrl !== undefined ? input.photoUrl : existing.photoUrl,
-      isLiving: input.isLiving ?? existing.isLiving,
+      isLiving: nextIsLiving,
+      lastEditedByRole: actorRole,
     })
     .where(and(eq(persons.id, input.personId), eq(persons.treeId, treeId)));
 }
