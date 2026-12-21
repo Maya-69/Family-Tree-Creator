@@ -56,7 +56,6 @@ import { FloatingTray } from "./FloatingTray";
 import { GenerationNode } from "./GenerationNode";
 import { PersonDrawer } from "./PersonDrawer";
 import { PersonNode } from "./PersonNode";
-import { QuickAddModal } from "./QuickAddModal";
 import { ReviewQueueModal } from "./ReviewQueueModal";
 import { ShareModal } from "./ShareModal";
 import { TileEdge } from "./TileEdge";
@@ -91,10 +90,6 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
   const [lineageFilter, setLineageFilter] = useState<"all" | "maternal" | "paternal">(
     "all"
   );
-  const [quickAddTarget, setQuickAddTarget] = useState<{
-    person: PersonModel;
-    relation: AnchorRelationType;
-  } | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const [trayOpen, setTrayOpen] = useState(false);
@@ -901,7 +896,35 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
         onClose={() => setSelectedPersonId(null)}
         onQuickAdd={
           bundle.role !== "viewer"
-            ? (person, relation) => setQuickAddTarget({ person, relation })
+            ? async (person, relation) => {
+                const res = await fetch(`/api/trees/${token}/quick-add`, {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    anchorPersonId: person.id,
+                    relation,
+                    displayName: "",
+                    isUnknownName: true,
+                    gender: "unspecified",
+                    isLiving: true,
+                  }),
+                });
+                const data = (await res.json().catch(() => ({}))) as {
+                  personId?: string;
+                  displayName?: string;
+                  error?: string;
+                };
+                if (!res.ok) {
+                  throw new Error(data.error ?? "Could not add relative.");
+                }
+                await refreshBundle();
+                if (data.personId) {
+                  return {
+                    personId: data.personId,
+                    displayName: data.displayName ?? "Unnamed Relative",
+                  };
+                }
+              }
             : undefined
         }
         onUpdatePerson={
@@ -968,18 +991,6 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
             : undefined
         }
       />
-
-      {quickAddTarget && (
-        <QuickAddModal
-          open={Boolean(quickAddTarget)}
-          token={token}
-          anchorPerson={quickAddTarget.person}
-          relation={quickAddTarget.relation}
-          graph={bundle.graph}
-          onSuccess={refreshBundle}
-          onClose={() => setQuickAddTarget(null)}
-        />
-      )}
 
       <ShareModal
         open={shareOpen}

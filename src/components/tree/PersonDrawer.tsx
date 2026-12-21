@@ -43,7 +43,10 @@ interface PersonDrawerProps {
   onSetAsMe: (personId: string) => void;
   onSelectPerson: (personId: string) => void;
   onClose: () => void;
-  onQuickAdd?: (person: PersonNode, relation: AnchorRelationType) => void;
+  onQuickAdd?: (
+    person: PersonNode,
+    relation: AnchorRelationType
+  ) => Promise<{ personId: string; displayName: string } | void> | void;
   onUpdatePerson?: (payload: {
     personId: string;
     displayName: string;
@@ -91,7 +94,19 @@ export function PersonDrawer({
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState(() =>
+    Boolean(
+      person &&
+        isUnnamedNode(person) &&
+        (role === "admin" || role === "contributor")
+    )
+  );
+  const [addingRelation, setAddingRelation] = useState<AnchorRelationType | null>(null);
+  const [quickAddError, setQuickAddError] = useState<string | null>(null);
+  const [lastQuickAdded, setLastQuickAdded] = useState<{
+    personId: string;
+    displayName: string;
+  } | null>(null);
   const [editName, setEditName] = useState(
     person && isUnnamedNode(person) ? "" : person?.displayName ?? ""
   );
@@ -232,6 +247,24 @@ export function PersonDrawer({
       setEditError(err instanceof Error ? err.message : "Save failed.");
     } finally {
       setSavingEdit(false);
+    }
+  }
+
+  async function runQuickAdd(relation: AnchorRelationType) {
+    if (!person || !onQuickAdd || addingRelation) return;
+    setAddingRelation(relation);
+    setQuickAddError(null);
+    try {
+      const created = await onQuickAdd(person, relation);
+      if (created && created.personId) {
+        setLastQuickAdded(created);
+      }
+    } catch (err) {
+      setQuickAddError(
+        err instanceof Error ? err.message : "Could not add blank node."
+      );
+    } finally {
+      setAddingRelation(null);
     }
   }
 
@@ -393,46 +426,80 @@ export function PersonDrawer({
         </form>
       )}
 
-      {/* Flow-wise Direct-on-Node Quick Add */}
+      {/* Flow-wise Instant Blank Node Quick Add (Zero Popup) */}
       {role !== "viewer" && onQuickAdd && (
         <div className="mt-4 rounded-2xl border border-slate-200 bg-slate-50/80 p-3">
-          <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-            Add Relative Directly Here
-          </p>
-          <div className="mt-2 grid grid-cols-2 gap-1.5">
-            <button
-              type="button"
-              onClick={() => onQuickAdd(person, "child_of_anchor")}
-              className="inline-flex items-center justify-center gap-1 rounded-xl border border-teal-200 bg-white px-2.5 py-2 text-xs font-semibold text-teal-800 hover:bg-teal-50"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Add Child
-            </button>
-            <button
-              type="button"
-              onClick={() => onQuickAdd(person, "spouse_of_anchor")}
-              className="inline-flex items-center justify-center gap-1 rounded-xl border border-teal-200 bg-white px-2.5 py-2 text-xs font-semibold text-teal-800 hover:bg-teal-50"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Spouse / Partner
-            </button>
-            <button
-              type="button"
-              onClick={() => onQuickAdd(person, "parent_of_anchor")}
-              className="inline-flex items-center justify-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Add Parent
-            </button>
-            <button
-              type="button"
-              onClick={() => onQuickAdd(person, "sibling_of_anchor")}
-              className="inline-flex items-center justify-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Add Sibling
-            </button>
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+              Instant Add Node
+            </p>
+            <span className="text-[10px] font-medium text-slate-400">
+              1-click · edit later
+            </span>
           </div>
+          <div className="mt-2 grid grid-cols-2 gap-1.5">
+            {(
+              [
+                {
+                  relation: "child_of_anchor",
+                  label: "Add Child",
+                  primary: true,
+                },
+                {
+                  relation: "spouse_of_anchor",
+                  label: "Spouse / Partner",
+                  primary: true,
+                },
+                {
+                  relation: "parent_of_anchor",
+                  label: "Add Parent",
+                  primary: false,
+                },
+                {
+                  relation: "sibling_of_anchor",
+                  label: "Add Sibling",
+                  primary: false,
+                },
+              ] as const
+            ).map((btn) => {
+              const busy = addingRelation === btn.relation;
+              return (
+                <button
+                  key={btn.relation}
+                  type="button"
+                  disabled={addingRelation !== null}
+                  onClick={() => void runQuickAdd(btn.relation)}
+                  className={`inline-flex items-center justify-center gap-1 rounded-xl border px-2.5 py-2 text-xs font-semibold transition disabled:opacity-55 ${
+                    btn.primary
+                      ? "border-teal-200 bg-white text-teal-800 hover:bg-teal-50"
+                      : "border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
+                  }`}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  {busy ? "Adding..." : btn.label}
+                </button>
+              );
+            })}
+          </div>
+          {quickAddError && (
+            <p className="mt-2 text-[11px] font-medium text-rose-600">
+              {quickAddError}
+            </p>
+          )}
+          {lastQuickAdded && !quickAddError && (
+            <div className="mt-2 flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/90 px-2.5 py-1.5 text-[11px] text-emerald-900">
+              <span className="truncate font-medium">
+                Added <strong>{lastQuickAdded.displayName}</strong>
+              </span>
+              <button
+                type="button"
+                onClick={() => onSelectPerson(lastQuickAdded.personId)}
+                className="shrink-0 font-bold text-teal-800 underline hover:text-teal-950"
+              >
+                Edit now
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -755,6 +822,7 @@ function RelationGroup({
   onSelect: (id: string) => void;
 }) {
   if (items.length === 0) return null;
+
   return (
     <div>
       <h3 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400">

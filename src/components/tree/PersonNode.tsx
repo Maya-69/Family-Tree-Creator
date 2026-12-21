@@ -113,7 +113,11 @@ export const PersonNode = memo(function PersonNode({
 
       <div className="min-w-0 flex-1">
         <p
-          className="truncate text-sm font-semibold leading-tight text-slate-900"
+          className={`${
+            showDashed
+              ? "line-clamp-2 text-[13px] leading-snug"
+              : "truncate text-sm leading-tight"
+          } font-semibold text-slate-900`}
           title={displayTitle}
         >
           {displayTitle}
@@ -128,8 +132,8 @@ export const PersonNode = memo(function PersonNode({
         )}
         <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-slate-500">
           {showDashed ? (
-            <span className="rounded bg-amber-100 px-1.5 py-0.2 text-[10px] font-medium text-amber-800">
-              {isUnnamed ? "Blank node · click to edit" : "Empty leaf · click to name"}
+            <span className="truncate rounded bg-amber-100 px-1.5 py-0.2 text-[10px] font-medium text-amber-800">
+              {isUnnamed ? "Blank · click to edit" : "Empty · click to name"}
             </span>
           ) : person.birthYear ? (
             <span>b. {person.birthYear}</span>
