@@ -17,15 +17,18 @@ import "@xyflow/react/dist/style.css";
 import {
   GitMerge,
   Globe,
+  History,
   Layers,
   Maximize2,
   Move,
   Plus,
+  Redo2,
   RotateCcw,
   Search,
   Share2,
   Sparkles,
   TreePine,
+  Undo2,
   X,
 } from "lucide-react";
 import type { TreeBundle } from "@/lib/db/repository";
@@ -55,6 +58,7 @@ import type {
 } from "@/lib/graph/types";
 import { FloatingTray } from "./FloatingTray";
 import { GenerationNode } from "./GenerationNode";
+import { HistoryModal } from "./HistoryModal";
 import { PersonDrawer } from "./PersonDrawer";
 import { PersonNode } from "./PersonNode";
 import { ReviewQueueModal } from "./ReviewQueueModal";
@@ -96,10 +100,15 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
   const [trayOpen, setTrayOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [editWiresMode, setEditWiresMode] = useState(false);
   const [layoutSaving, setLayoutSaving] = useState(false);
+  const [layoutUndoStack, setLayoutUndoStack] = useState<TreeLayoutOverrides[]>([]);
+  const [layoutRedoStack, setLayoutRedoStack] = useState<TreeLayoutOverrides[]>([]);
+  const [liveSynced, setLiveSynced] = useState(true);
   const hasInitialFitRef = useRef(false);
   const lastClusterIdRef = useRef<string | null>(null);
+  const etagRef = useRef<string | null>(null);
 
   const [layoutState, setLayoutState] = useState<{
     key: string;
@@ -107,15 +116,44 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
     edges: Edge[];
   } | null>(null);
 
-  const refreshBundle = useCallback(async () => {
-    const res = await fetch(`/api/trees/${token}`, { cache: "no-store" });
-    if (!res.ok) return;
-    const next: TreeBundle = await res.json();
-    setBundle(next);
-    if (!next.components.some((c) => c.componentId === activeClusterId)) {
-      setActiveClusterId(next.components[0]?.componentId ?? "");
-    }
-  }, [token, activeClusterId]);
+  const refreshBundle = useCallback(
+    async (conditional = false) => {
+      const headers: Record<string, string> = {};
+      if (conditional && etagRef.current) {
+        headers["If-None-Match"] = etagRef.current;
+      }
+      const res = await fetch(`/api/trees/${token}`, {
+        cache: "no-store",
+        headers,
+      });
+      if (res.status === 304) {
+        setLiveSynced(true);
+        return;
+      }
+      if (!res.ok) {
+        setLiveSynced(false);
+        return;
+      }
+      const nextEtag = res.headers.get("ETag");
+      if (nextEtag) etagRef.current = nextEtag;
+      const next: TreeBundle = await res.json();
+      setLiveSynced(true);
+      setBundle(next);
+      if (!next.components.some((c) => c.componentId === activeClusterId)) {
+        setActiveClusterId(next.components[0]?.componentId ?? "");
+      }
+    },
+    [token, activeClusterId]
+  );
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== "visible") return;
+      if (layoutSaving) return;
+      void refreshBundle(true);
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, [refreshBundle, layoutSaving]);
 
   const activeCluster = useMemo(
     () =>
@@ -174,8 +212,15 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
   const canEditWires = bundle.role === "admin" && editWiresMode;
 
   const persistLayoutOverrides = useCallback(
-    async (nextOverrides: TreeLayoutOverrides) => {
+    async (
+      nextOverrides: TreeLayoutOverrides,
+      recordHistory = true
+    ) => {
       if (bundle.role !== "admin") return;
+      if (recordHistory) {
+        setLayoutUndoStack((prev) => [...prev.slice(-19), layoutOverrides]);
+        setLayoutRedoStack([]);
+      }
       setBundle((prev) => ({
         ...prev,
         graph: {
@@ -200,8 +245,50 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
         setLayoutSaving(false);
       }
     },
-    [bundle.role, token, refreshBundle]
+    [bundle.role, token, refreshBundle, layoutOverrides]
   );
+
+  const handleUndoLayout = useCallback(() => {
+    if (bundle.role !== "admin" || layoutUndoStack.length === 0) return;
+    const previous = layoutUndoStack[layoutUndoStack.length - 1];
+    setLayoutUndoStack((s) => s.slice(0, -1));
+    setLayoutRedoStack((s) => [...s.slice(-19), layoutOverrides]);
+    void persistLayoutOverrides(previous, false);
+  }, [bundle.role, layoutUndoStack, layoutOverrides, persistLayoutOverrides]);
+
+  const handleRedoLayout = useCallback(() => {
+    if (bundle.role !== "admin" || layoutRedoStack.length === 0) return;
+    const next = layoutRedoStack[layoutRedoStack.length - 1];
+    setLayoutRedoStack((s) => s.slice(0, -1));
+    setLayoutUndoStack((s) => [...s.slice(-19), layoutOverrides]);
+    void persistLayoutOverrides(next, false);
+  }, [bundle.role, layoutRedoStack, layoutOverrides, persistLayoutOverrides]);
+
+  useEffect(() => {
+    if (bundle.role !== "admin") return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        if (e.shiftKey) {
+          handleRedoLayout();
+        } else {
+          handleUndoLayout();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [bundle.role, handleUndoLayout, handleRedoLayout]);
 
   const handleCommitWaypoints = useCallback(
     (edgeId: string, waypoints: WaypointCoord[]) => {
@@ -469,11 +556,19 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
                   </span>
                 )}
               </div>
-              <p className="text-[11px] text-slate-500">
-                {bundle.graph.persons.length} members ·{" "}
-                {activeCluster?.isMain
-                  ? "Main Tree"
-                  : activeCluster?.label ?? "Branch"}
+              <p className="flex items-center gap-1.5 text-[11px] text-slate-500">
+                <span
+                  className={`inline-block h-1.5 w-1.5 rounded-full ${
+                    liveSynced ? "bg-emerald-500" : "bg-amber-400"
+                  }`}
+                  title={liveSynced ? "Live sync active" : "Reconnecting..."}
+                />
+                <span>
+                  {bundle.graph.persons.length} members ·{" "}
+                  {activeCluster?.isMain
+                    ? "Main Tree"
+                    : activeCluster?.label ?? "Branch"}
+                </span>
               </p>
             </div>
           </div>
@@ -651,6 +746,40 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
                     <span className="hidden lg:inline">Reset Layout</span>
                   </button>
                 )}
+              </>
+            )}
+
+            {bundle.role === "admin" && (
+              <>
+                {layoutUndoStack.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleUndoLayout}
+                    title="Undo last card/wire move (Ctrl+Z)"
+                    className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    <Undo2 className="h-3.5 w-3.5" />
+                  </button>
+                )}
+                {layoutRedoStack.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleRedoLayout}
+                    title="Redo card/wire move (Ctrl+Shift+Z)"
+                    className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    <Redo2 className="h-3.5 w-3.5" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setHistoryOpen(true)}
+                  title="Activity history & undo snapshots"
+                  className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  <History className="h-3.5 w-3.5" />
+                  <span className="hidden lg:inline">History</span>
+                </button>
               </>
             )}
 
@@ -1099,6 +1228,18 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
           });
         }}
         onClose={() => setReviewOpen(false)}
+      />
+
+      <HistoryModal
+        open={historyOpen}
+        token={token}
+        onRestore={async (auditLogId) => {
+          await handleAdminAction({
+            action: "restore_snapshot",
+            auditLogId,
+          });
+        }}
+        onClose={() => setHistoryOpen(false)}
       />
     </div>
   );

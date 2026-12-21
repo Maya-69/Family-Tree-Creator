@@ -1353,6 +1353,10 @@ export async function performAdminReview(
       writeLocalStore(store);
       return;
     }
+
+    if (action.action === "restore_snapshot") {
+      throw new Error("Snapshot restore requires database-backed audit history.");
+    }
   }
 
   const loaded = await loadPostgresGraph(treeId);
@@ -1554,6 +1558,12 @@ export async function performAdminReview(
           snapshotJson: {
             canonicalPersonId: action.canonicalPersonId,
             duplicatePersonId: action.duplicatePersonId,
+            previousGraph: {
+              rootPersonId: loaded.graph.rootPersonId,
+              persons: loaded.graph.persons,
+              unions: loaded.graph.unions,
+              layoutOverrides: loaded.graph.layoutOverrides ?? { nodes: {}, edges: {} },
+            },
           },
         }),
       ];
@@ -1586,7 +1596,6 @@ export async function performAdminReview(
   }
 
   if (action.action === "clear_person") {
-    const targetPerson = loaded.graph.persons.find((p) => p.id === action.personId);
     const nextGraph = clearPersonContent(loaded.graph, action.personId);
 
     await db!.transaction(async (tx) => {
@@ -1595,11 +1604,18 @@ export async function performAdminReview(
         treeId,
         actorRole: "admin",
         action: "clear_person",
-        snapshotJson: { clearedPersonId: action.personId },
+        snapshotJson: {
+          clearedPersonId: action.personId,
+          previousGraph: {
+            rootPersonId: loaded.graph.rootPersonId,
+            persons: loaded.graph.persons,
+            unions: loaded.graph.unions,
+            layoutOverrides: loaded.graph.layoutOverrides ?? { nodes: {}, edges: {} },
+          },
+        },
       });
     });
 
-    await removeStoredAvatars([targetPerson?.photoUrl]);
     return;
   }
 
@@ -1629,6 +1645,12 @@ export async function performAdminReview(
             mode: action.mode,
             deletedCount: removedPersons.length,
             deletedIds: removedPersons.map((p) => p.id),
+            previousGraph: {
+              rootPersonId: loaded.graph.rootPersonId,
+              persons: loaded.graph.persons,
+              unions: loaded.graph.unions,
+              layoutOverrides: loaded.graph.layoutOverrides ?? { nodes: {}, edges: {} },
+            },
           },
         }),
       ];
@@ -1687,7 +1709,131 @@ export async function performAdminReview(
         snapshotJson: { rootPersonId: action.rootPersonId },
       });
     });
+    return;
   }
+
+  if (action.action === "restore_snapshot") {
+    const [logRow] = await db!
+      .select()
+      .from(auditLogs)
+      .where(and(eq(auditLogs.id, action.auditLogId), eq(auditLogs.treeId, treeId)))
+      .limit(1);
+    if (!logRow) throw new Error("History entry not found.");
+    const snap = (logRow.snapshotJson ?? {}) as {
+      previousGraph?: {
+        rootPersonId?: string | null;
+        persons?: PersonNode[];
+        unions?: UnionNode[];
+        layoutOverrides?: GraphState["layoutOverrides"];
+      };
+    };
+    const prev = snap.previousGraph;
+    if (!prev || !Array.isArray(prev.persons) || !Array.isArray(prev.unions)) {
+      throw new Error("This history entry does not contain a restorable snapshot.");
+    }
+    const restoredGraph: GraphState = {
+      ...loaded.graph,
+      rootPersonId: prev.rootPersonId ?? null,
+      persons: prev.persons,
+      unions: prev.unions,
+      layoutOverrides: prev.layoutOverrides ?? { nodes: {}, edges: {} },
+    };
+
+    await db!.transaction(async (tx) => {
+      await syncGraphInTx(tx, treeId, loaded.graph, restoredGraph);
+      await tx
+        .update(trees)
+        .set({
+          rootPersonId: restoredGraph.rootPersonId,
+          layoutOverrides: restoredGraph.layoutOverrides,
+        })
+        .where(eq(trees.id, treeId));
+      await tx.insert(auditLogs).values({
+        treeId,
+        actorRole: "admin",
+        action: "restore_snapshot",
+        snapshotJson: {
+          restoredFromAuditLogId: logRow.id,
+          restoredAction: logRow.action,
+          previousGraph: {
+            rootPersonId: loaded.graph.rootPersonId,
+            persons: loaded.graph.persons,
+            unions: loaded.graph.unions,
+            layoutOverrides: loaded.graph.layoutOverrides ?? { nodes: {}, edges: {} },
+          },
+        },
+      });
+    });
+  }
+}
+
+export interface AuditLogEntry {
+  id: string;
+  actorRole: string;
+  action: string;
+  createdAt: string;
+  canRestore: boolean;
+  summary: string;
+}
+
+export async function listTreeAuditLogs(
+  treeId: string,
+  limit = 40
+): Promise<AuditLogEntry[]> {
+  const db = getDb();
+  if (!db) return [];
+  const rows = await db
+    .select()
+    .from(auditLogs)
+    .where(eq(auditLogs.treeId, treeId))
+    .orderBy(desc(auditLogs.createdAt))
+    .limit(limit);
+
+  const labelMap: Record<string, string> = {
+    create_tree: "Created family tree",
+    submit_branch: "Submitted a family branch",
+    quick_add: "Added a relative node",
+    approve_merge: "Approved duplicate merge",
+    link_persons: "Connected two relatives",
+    unlink_persons: "Unlinked a relationship",
+    reassign_child_union: "Moved child to another union",
+    update_union: "Updated union details",
+    merge_persons: "Merged two profiles",
+    clear_person: "Cleared node content",
+    delete_person: "Deleted node(s)",
+    rotate_link: "Rotated an invite link",
+    revoke_link: "Revoked an invite link",
+    rename_tree: "Renamed family tree",
+    set_root_person: "Changed root person",
+    restore_snapshot: "Restored previous snapshot",
+  };
+
+  return rows.map((r) => {
+    const snap = (r.snapshotJson ?? {}) as Record<string, unknown>;
+    const canRestore = Boolean(
+      snap.previousGraph &&
+        typeof snap.previousGraph === "object" &&
+        Array.isArray((snap.previousGraph as { persons?: unknown[] }).persons)
+    );
+    let summary = labelMap[r.action] ?? r.action.replaceAll("_", " ");
+    if (r.action === "delete_person" && typeof snap.deletedCount === "number") {
+      summary = `Deleted ${snap.deletedCount} node(s)`;
+    }
+    if (r.action === "rename_tree" && typeof snap.title === "string") {
+      summary = `Renamed tree to "${snap.title}"`;
+    }
+    if ((r.action === "rotate_link" || r.action === "revoke_link") && typeof snap.role === "string") {
+      summary = `${labelMap[r.action]} (${snap.role})`;
+    }
+    return {
+      id: r.id,
+      actorRole: r.actorRole,
+      action: r.action,
+      createdAt: r.createdAt.toISOString(),
+      canRestore,
+      summary,
+    };
+  });
 }
 
 async function removeStoredAvatars(

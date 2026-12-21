@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { getTreeBundle, resolveInviteToken } from "@/lib/db/repository";
 import {
@@ -18,7 +19,7 @@ export async function GET(
   const ip = getClientIp(request.headers);
   const rate = await checkRateLimitDistributed(
     `get_tree:${ip}`,
-    180,
+    240,
     15 * 60 * 1000
   );
   if (!rate.allowed) {
@@ -42,9 +43,33 @@ export async function GET(
     return NextResponse.json({ error: "Tree not found." }, { status: 404 });
   }
 
+  // Deterministic lightweight ETag over graph + submissions so live polling returns 304 when idle
+  const etagInput = JSON.stringify({
+    title: bundle.graph.title,
+    root: bundle.graph.rootPersonId,
+    p: bundle.graph.persons,
+    u: bundle.graph.unions,
+    lo: bundle.graph.layoutOverrides,
+    s: bundle.submissions.map((s) => `${s.id}:${s.status}`),
+  });
+  const etag = `"${crypto.createHash("sha1").update(etagInput).digest("base64url").slice(0, 20)}"`;
+  const ifNoneMatch = request.headers.get("if-none-match");
+  if (ifNoneMatch && ifNoneMatch === etag) {
+    return new NextResponse(null, {
+      status: 304,
+      headers: {
+        ETag: etag,
+        "Cache-Control": "private, no-cache",
+      },
+    });
+  }
+
   const grants = await readMediaAccessGrants();
   const res = NextResponse.json(bundle, {
-    headers: { "Cache-Control": "private, no-store" },
+    headers: {
+      ETag: etag,
+      "Cache-Control": "private, no-cache",
+    },
   });
   if (!grants.treeIds.includes(resolved.treeId)) {
     res.cookies.set(

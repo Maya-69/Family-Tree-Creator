@@ -267,4 +267,8 @@ export const adminReviewActionSchema = z.discriminatedUnion("action", [
     action: z.literal("set_root_person"),
     rootPersonId: z.string().trim().min(1).max(80),
   }),
+  z.object({
+    action: z.literal("restore_snapshot"),
+    auditLogId: z.string().trim().min(1).max(80),
+  }),
 ]);
