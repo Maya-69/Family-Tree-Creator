@@ -63,6 +63,45 @@ export const claimTreeSchema = z.object({
   adminToken: z.string().trim().min(10, "Valid admin link/token is required").max(120),
 });
 
+export const forgotPasswordSchema = z.object({
+  email: z.string().trim().email("Enter a valid email address").max(160),
+});
+
+export const resetPasswordSchema = z.object({
+  token: z.string().trim().min(20, "Invalid reset token").max(200),
+  newPassword: z
+    .string()
+    .min(6, "Password must be at least 6 characters")
+    .max(128),
+});
+
+export const verifyEmailSchema = z.object({
+  token: z.string().trim().min(20, "Invalid verification token").max(200),
+});
+
+export const dashboardTreeActionSchema = z.discriminatedUnion("action", [
+  z.object({
+    action: z.literal("rename"),
+    title: z.string().trim().min(2, "Tree name must be at least 2 characters").max(80),
+  }),
+  z.object({
+    action: z.literal("change_root"),
+    rootPersonId: z.string().trim().min(1).max(80),
+  }),
+  z.object({
+    action: z.literal("rotate_link"),
+    role: z.enum(["admin", "contributor", "viewer"]),
+  }),
+  z.object({
+    action: z.literal("revoke_link"),
+    role: z.enum(["contributor", "viewer"]),
+  }),
+]);
+
+export const deleteTreeConfirmSchema = z.object({
+  confirmTitle: z.string().trim().min(1).max(80),
+});
+
 export const createTreeSchema = z.object({
   title: z.string().trim().min(2, "Family tree name is required").max(80),
   creatorName: z.string().trim().min(1, "Your name is required").max(80),
@@ -223,5 +262,9 @@ export const adminReviewActionSchema = z.discriminatedUnion("action", [
   }),
   z.object({
     action: z.literal("reset_layout_overrides"),
+  }),
+  z.object({
+    action: z.literal("set_root_person"),
+    rootPersonId: z.string().trim().min(1).max(80),
   }),
 ]);

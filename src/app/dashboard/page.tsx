@@ -1,7 +1,10 @@
 import Link from "next/link";
 import { ArrowLeft, TreePine } from "lucide-react";
 import { CreatorDashboard } from "@/components/home/CreatorDashboard";
-import { listAccountTrees } from "@/lib/db/repository";
+import {
+  getAccountVerificationStatus,
+  listAccountTrees,
+} from "@/lib/db/repository";
 import { getCurrentSessionUser } from "@/lib/security/auth";
 
 export const dynamic = "force-dynamic";
@@ -9,11 +12,16 @@ export const dynamic = "force-dynamic";
 export default async function DashboardPage({
   searchParams,
 }: {
-  searchParams: Promise<{ claim?: string }>;
+  searchParams: Promise<{ claim?: string; reset?: string; verify?: string }>;
 }) {
-  const { claim } = await searchParams;
+  const { claim, reset, verify } = await searchParams;
   const session = await getCurrentSessionUser();
-  const trees = session ? await listAccountTrees(session.accountId) : [];
+  const [trees, verification] = session
+    ? await Promise.all([
+        listAccountTrees(session.accountId),
+        getAccountVerificationStatus(session.accountId),
+      ])
+    : [[], { emailVerified: false }];
 
   return (
     <div className="min-h-screen bg-[#FAF8F3] px-4 py-6 sm:px-6 sm:py-10">
@@ -36,6 +44,9 @@ export default async function DashboardPage({
           initialAccount={session}
           initialTrees={trees}
           initialClaimToken={claim ?? ""}
+          initialResetToken={reset ?? ""}
+          initialVerifyToken={verify ?? ""}
+          initialEmailVerified={verification.emailVerified}
         />
       </div>
     </div>

@@ -1,19 +1,25 @@
 import { NextResponse } from "next/server";
-import { listAccountTrees } from "@/lib/db/repository";
+import {
+  getAccountVerificationStatus,
+  listAccountTrees,
+} from "@/lib/db/repository";
 import { getCurrentSessionUser } from "@/lib/security/auth";
 
 export async function GET() {
   const user = await getCurrentSessionUser();
   if (!user) {
     return NextResponse.json(
-      { account: null, trees: [] },
+      { account: null, trees: [], emailVerified: false },
       { headers: { "Cache-Control": "private, no-store" } }
     );
   }
 
-  const trees = await listAccountTrees(user.accountId);
+  const [trees, verification] = await Promise.all([
+    listAccountTrees(user.accountId),
+    getAccountVerificationStatus(user.accountId),
+  ]);
   return NextResponse.json(
-    { account: user, trees },
+    { account: user, trees, emailVerified: verification.emailVerified },
     { headers: { "Cache-Control": "private, no-store" } }
   );
 }

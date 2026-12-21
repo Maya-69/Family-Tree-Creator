@@ -48,6 +48,7 @@ interface PersonDrawerProps {
   kinshipLang?: KinshipLanguage;
   onChangeKinshipLang?: (lang: KinshipLanguage) => void;
   onSetAsMe: (personId: string) => void;
+  onSetAsRoot?: (personId: string) => Promise<void>;
   onSelectPerson: (personId: string) => void;
   onClose: () => void;
   onQuickAdd?: (
@@ -106,6 +107,7 @@ export function PersonDrawer({
   kinshipLang = "en",
   onChangeKinshipLang,
   onSetAsMe,
+  onSetAsRoot,
   onSelectPerson,
   onClose,
   onQuickAdd,
@@ -487,6 +489,15 @@ export function PersonDrawer({
           >
             <Edit3 className="h-3.5 w-3.5" />
             {blankNode ? "Fill Name" : "Edit Info"}
+          </button>
+        )}
+        {role === "admin" && onSetAsRoot && graph.rootPersonId !== person.id && (
+          <button
+            type="button"
+            onClick={() => void onSetAsRoot(person.id)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            Set as Root
           </button>
         )}
       </div>

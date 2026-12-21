@@ -921,6 +921,16 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
           setMeId(id);
           setLineageFilter("all");
         }}
+        onSetAsRoot={
+          bundle.role === "admin"
+            ? async (personId) => {
+                await handleAdminAction({
+                  action: "set_root_person",
+                  rootPersonId: personId,
+                });
+              }
+            : undefined
+        }
         onSelectPerson={(id) => focusPerson(id)}
         onClose={() => setSelectedPersonId(null)}
         onQuickAdd={

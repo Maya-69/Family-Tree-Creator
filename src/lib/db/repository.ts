@@ -32,6 +32,7 @@ import {
   type SessionUser,
   type TreeTokenSet,
 } from "@/lib/security/auth";
+import { sendTransactionalEmail } from "@/lib/security/email";
 import { generateCapabilityToken, hashCapabilityToken } from "@/lib/security/tokens";
 import type {
   adminReviewActionSchema,
@@ -111,7 +112,7 @@ interface LocalTreeRecord {
   createdAt?: string;
   graph: GraphState;
   submissions: SubmissionRecord[];
-  tokens: Array<{ tokenHash: string; role: InviteRole }>;
+  tokens: Array<{ tokenHash: string; role: InviteRole; revokedAt?: string | null }>;
 }
 
 interface LocalAccountRecord {
@@ -119,6 +120,10 @@ interface LocalAccountRecord {
   email: string;
   displayName: string;
   passwordHash: string;
+  emailVerifiedAt?: string | null;
+  verificationTokenHash?: string | null;
+  resetTokenHash?: string | null;
+  resetTokenExpiresAt?: string | null;
   createdAt: string;
 }
 
@@ -616,7 +621,9 @@ export async function resolveInviteToken(
   if (!db) {
     const store = readLocalStore();
     for (const [treeId, record] of Object.entries(store.trees)) {
-      const match = record.tokens.find((t) => t.tokenHash === tokenHash);
+      const match = record.tokens.find(
+        (t) => t.tokenHash === tokenHash && !t.revokedAt
+      );
       if (match) return { treeId, role: match.role };
     }
     return null;
@@ -1337,6 +1344,15 @@ export async function performAdminReview(
       writeLocalStore(store);
       return;
     }
+
+    if (action.action === "set_root_person") {
+      if (!record.graph.persons.some((p) => p.id === action.rootPersonId)) {
+        throw new Error("Root person not found in this tree.");
+      }
+      record.graph.rootPersonId = action.rootPersonId;
+      writeLocalStore(store);
+      return;
+    }
   }
 
   const loaded = await loadPostgresGraph(treeId);
@@ -1652,6 +1668,25 @@ export async function performAdminReview(
       .update(trees)
       .set({ layoutOverrides: { nodes: {}, edges: {} } })
       .where(eq(trees.id, treeId));
+    return;
+  }
+
+  if (action.action === "set_root_person") {
+    if (!loaded.graph.persons.some((p) => p.id === action.rootPersonId)) {
+      throw new Error("Root person not found in this tree.");
+    }
+    await db!.transaction(async (tx) => {
+      await tx
+        .update(trees)
+        .set({ rootPersonId: action.rootPersonId })
+        .where(eq(trees.id, treeId));
+      await tx.insert(auditLogs).values({
+        treeId,
+        actorRole: "admin",
+        action: "set_root_person",
+        snapshotJson: { rootPersonId: action.rootPersonId },
+      });
+    });
   }
 }
 
@@ -1665,7 +1700,18 @@ async function removeStoredAvatars(
   if (paths.length === 0) return;
 
   const supabase = getSupabaseAdmin();
-  if (!supabase) return;
+  if (!supabase) {
+    for (const filePath of paths) {
+      const base = path.basename(filePath);
+      const localPath = path.join(process.cwd(), "data", "uploads", base);
+      try {
+        if (fs.existsSync(localPath)) fs.unlinkSync(localPath);
+      } catch {
+        // Ignore cleanup failure
+      }
+    }
+    return;
+  }
   const bucket = process.env.SUPABASE_STORAGE_BUCKET || "tree-photos";
   await supabase.storage.from(bucket).remove(paths).catch(() => {});
 }
@@ -2107,4 +2153,482 @@ export async function getPhotoOwnerInfo(
 
   if (!row) return null;
   return { treeId: row.treeId, ownerAccountId: row.ownerAccountId ?? null };
+}
+
+// ---------------------------------------------------------------------------
+// Phase 5 — Link Rotation/Revocation, Tree Lifecycle & Auth Recovery
+// ---------------------------------------------------------------------------
+
+function evictTreeTokenCache(treeId: string) {
+  for (const [hash, entry] of tokenCache.entries()) {
+    if (entry.treeId === treeId) {
+      tokenCache.delete(hash);
+    }
+  }
+}
+
+export async function rotateTreeInviteLink(
+  treeId: string,
+  role: InviteRole,
+  ownerAccountId?: string | null
+): Promise<TreeTokenSet> {
+  const newToken = generateCapabilityToken();
+  const newHash = hashCapabilityToken(newToken);
+  const db = getDb();
+
+  if (!db) {
+    const store = readLocalStore();
+    const record = store.trees[treeId];
+    if (!record) throw new Error("Tree not found");
+    if (ownerAccountId && record.ownerAccountId !== ownerAccountId) {
+      throw new Error("You do not own this tree.");
+    }
+    for (const t of record.tokens) {
+      if (t.role === role && !t.revokedAt) {
+        t.revokedAt = new Date().toISOString();
+      }
+    }
+    record.tokens.push({ tokenHash: newHash, role, revokedAt: null });
+    const prev = decryptTreeTokens(record.encryptedTokens) ?? {
+      admin: "",
+      contributor: "",
+      viewer: "",
+    };
+    const next: TreeTokenSet = { ...prev, [role]: newToken };
+    record.encryptedTokens = encryptTreeTokens(next);
+    writeLocalStore(store);
+    evictTreeTokenCache(treeId);
+    return next;
+  }
+
+  const [treeRow] = await db
+    .select()
+    .from(trees)
+    .where(eq(trees.id, treeId))
+    .limit(1);
+  if (!treeRow) throw new Error("Tree not found");
+  if (ownerAccountId && treeRow.ownerAccountId !== ownerAccountId) {
+    throw new Error("You do not own this tree.");
+  }
+
+  const prev = decryptTreeTokens(treeRow.encryptedTokens) ?? {
+    admin: "",
+    contributor: "",
+    viewer: "",
+  };
+  const next: TreeTokenSet = { ...prev, [role]: newToken };
+
+  await db.transaction(async (tx) => {
+    await tx
+      .update(inviteLinks)
+      .set({ revokedAt: new Date() })
+      .where(
+        and(
+          eq(inviteLinks.treeId, treeId),
+          eq(inviteLinks.role, role),
+          isNull(inviteLinks.revokedAt)
+        )
+      );
+    await tx.insert(inviteLinks).values({
+      treeId,
+      tokenHash: newHash,
+      role,
+    });
+    await tx
+      .update(trees)
+      .set({ encryptedTokens: encryptTreeTokens(next) })
+      .where(eq(trees.id, treeId));
+    await tx.insert(auditLogs).values({
+      treeId,
+      actorRole: "admin",
+      action: "rotate_link",
+      snapshotJson: { role },
+    });
+  });
+
+  evictTreeTokenCache(treeId);
+  return next;
+}
+
+export async function revokeTreeInviteLink(
+  treeId: string,
+  role: "contributor" | "viewer",
+  ownerAccountId?: string | null
+): Promise<TreeTokenSet> {
+  const db = getDb();
+  if (!db) {
+    const store = readLocalStore();
+    const record = store.trees[treeId];
+    if (!record) throw new Error("Tree not found");
+    if (ownerAccountId && record.ownerAccountId !== ownerAccountId) {
+      throw new Error("You do not own this tree.");
+    }
+    for (const t of record.tokens) {
+      if (t.role === role && !t.revokedAt) {
+        t.revokedAt = new Date().toISOString();
+      }
+    }
+    const prev = decryptTreeTokens(record.encryptedTokens) ?? {
+      admin: "",
+      contributor: "",
+      viewer: "",
+    };
+    const next: TreeTokenSet = { ...prev, [role]: "" };
+    record.encryptedTokens = encryptTreeTokens(next);
+    writeLocalStore(store);
+    evictTreeTokenCache(treeId);
+    return next;
+  }
+
+  const [treeRow] = await db
+    .select()
+    .from(trees)
+    .where(eq(trees.id, treeId))
+    .limit(1);
+  if (!treeRow) throw new Error("Tree not found");
+  if (ownerAccountId && treeRow.ownerAccountId !== ownerAccountId) {
+    throw new Error("You do not own this tree.");
+  }
+
+  const prev = decryptTreeTokens(treeRow.encryptedTokens) ?? {
+    admin: "",
+    contributor: "",
+    viewer: "",
+  };
+  const next: TreeTokenSet = { ...prev, [role]: "" };
+
+  await db.transaction(async (tx) => {
+    await tx
+      .update(inviteLinks)
+      .set({ revokedAt: new Date() })
+      .where(
+        and(
+          eq(inviteLinks.treeId, treeId),
+          eq(inviteLinks.role, role),
+          isNull(inviteLinks.revokedAt)
+        )
+      );
+    await tx
+      .update(trees)
+      .set({ encryptedTokens: encryptTreeTokens(next) })
+      .where(eq(trees.id, treeId));
+    await tx.insert(auditLogs).values({
+      treeId,
+      actorRole: "admin",
+      action: "revoke_link",
+      snapshotJson: { role },
+    });
+  });
+
+  evictTreeTokenCache(treeId);
+  return next;
+}
+
+export async function renameOwnedTree(
+  treeId: string,
+  ownerAccountId: string,
+  title: string
+): Promise<void> {
+  const cleanTitle = title.trim();
+  if (cleanTitle.length < 2) throw new Error("Tree name must be at least 2 characters.");
+  const db = getDb();
+  if (!db) {
+    const store = readLocalStore();
+    const record = store.trees[treeId];
+    if (!record || record.ownerAccountId !== ownerAccountId) {
+      throw new Error("Tree not found or unauthorized.");
+    }
+    record.graph.title = cleanTitle;
+    writeLocalStore(store);
+    return;
+  }
+
+  const [row] = await db
+    .select({ id: trees.id, ownerAccountId: trees.ownerAccountId })
+    .from(trees)
+    .where(eq(trees.id, treeId))
+    .limit(1);
+  if (!row || row.ownerAccountId !== ownerAccountId) {
+    throw new Error("Tree not found or unauthorized.");
+  }
+
+  await db.transaction(async (tx) => {
+    await tx.update(trees).set({ title: cleanTitle }).where(eq(trees.id, treeId));
+    await tx.insert(auditLogs).values({
+      treeId,
+      actorRole: "admin",
+      action: "rename_tree",
+      snapshotJson: { title: cleanTitle },
+    });
+  });
+}
+
+export async function setOwnedTreeRootPerson(
+  treeId: string,
+  ownerAccountId: string,
+  rootPersonId: string
+): Promise<void> {
+  const db = getDb();
+  if (!db) {
+    const store = readLocalStore();
+    const record = store.trees[treeId];
+    if (!record || record.ownerAccountId !== ownerAccountId) {
+      throw new Error("Tree not found or unauthorized.");
+    }
+    if (!record.graph.persons.some((p) => p.id === rootPersonId)) {
+      throw new Error("Selected root person not found in this tree.");
+    }
+    record.graph.rootPersonId = rootPersonId;
+    writeLocalStore(store);
+    return;
+  }
+
+  const [row] = await db
+    .select({ id: trees.id, ownerAccountId: trees.ownerAccountId })
+    .from(trees)
+    .where(eq(trees.id, treeId))
+    .limit(1);
+  if (!row || row.ownerAccountId !== ownerAccountId) {
+    throw new Error("Tree not found or unauthorized.");
+  }
+
+  const [personRow] = await db
+    .select({ id: persons.id })
+    .from(persons)
+    .where(and(eq(persons.id, rootPersonId), eq(persons.treeId, treeId)))
+    .limit(1);
+  if (!personRow) {
+    throw new Error("Selected root person not found in this tree.");
+  }
+
+  await db.update(trees).set({ rootPersonId }).where(eq(trees.id, treeId));
+}
+
+export async function deleteOwnedTree(
+  treeId: string,
+  ownerAccountId: string,
+  confirmTitle: string
+): Promise<void> {
+  const db = getDb();
+  if (!db) {
+    const store = readLocalStore();
+    const record = store.trees[treeId];
+    if (!record || record.ownerAccountId !== ownerAccountId) {
+      throw new Error("Tree not found or unauthorized.");
+    }
+    if (record.graph.title.trim() !== confirmTitle.trim()) {
+      throw new Error("Confirmation name does not match the tree title.");
+    }
+    await removeStoredAvatars(record.graph.persons.map((p) => p.photoUrl));
+    delete store.trees[treeId];
+    writeLocalStore(store);
+    evictTreeTokenCache(treeId);
+    return;
+  }
+
+  const [row] = await db
+    .select({ id: trees.id, title: trees.title, ownerAccountId: trees.ownerAccountId })
+    .from(trees)
+    .where(eq(trees.id, treeId))
+    .limit(1);
+  if (!row || row.ownerAccountId !== ownerAccountId) {
+    throw new Error("Tree not found or unauthorized.");
+  }
+  if (row.title.trim() !== confirmTitle.trim()) {
+    throw new Error("Confirmation name does not match the tree title.");
+  }
+
+  const avatarRows = await db
+    .select({ photoUrl: persons.photoUrl })
+    .from(persons)
+    .where(eq(persons.treeId, treeId));
+  await removeStoredAvatars(avatarRows.map((r) => r.photoUrl));
+
+  await db.delete(trees).where(eq(trees.id, treeId));
+  evictTreeTokenCache(treeId);
+}
+
+export async function getAccountVerificationStatus(
+  accountId: string
+): Promise<{ emailVerified: boolean }> {
+  const db = getDb();
+  if (!db) {
+    const store = readLocalStore();
+    const acc = store.accounts?.[accountId];
+    return { emailVerified: Boolean(acc?.emailVerifiedAt) };
+  }
+  const [row] = await db
+    .select({ emailVerifiedAt: creatorAccounts.emailVerifiedAt })
+    .from(creatorAccounts)
+    .where(eq(creatorAccounts.id, accountId))
+    .limit(1);
+  return { emailVerified: Boolean(row?.emailVerifiedAt) };
+}
+
+export async function requestPasswordReset(
+  emailRaw: string,
+  baseUrl: string
+): Promise<{ delivered: boolean; provider: "resend" | "none" }> {
+  const email = emailRaw.trim().toLowerCase();
+  const rawToken = generateCapabilityToken();
+  const tokenHash = hashCapabilityToken(rawToken);
+  const expiresAt = new Date(Date.now() + 60 * 60 * 1000); // 1 hour
+
+  const db = getDb();
+  let found = false;
+  if (!db) {
+    const store = readLocalStore();
+    const acc = Object.values(store.accounts ?? {}).find((a) => a.email === email);
+    if (acc) {
+      acc.resetTokenHash = tokenHash;
+      acc.resetTokenExpiresAt = expiresAt.toISOString();
+      writeLocalStore(store);
+      found = true;
+    }
+  } else {
+    const [acc] = await db
+      .select({ id: creatorAccounts.id })
+      .from(creatorAccounts)
+      .where(eq(creatorAccounts.email, email))
+      .limit(1);
+    if (acc) {
+      await db
+        .update(creatorAccounts)
+        .set({ resetTokenHash: tokenHash, resetTokenExpiresAt: expiresAt })
+        .where(eq(creatorAccounts.id, acc.id));
+      found = true;
+    }
+  }
+
+  if (!found) {
+    return { delivered: false, provider: "none" };
+  }
+
+  const resetUrl = `${baseUrl.replace(/\/$/, "")}/dashboard?reset=${encodeURIComponent(rawToken)}`;
+  return sendTransactionalEmail({
+    to: email,
+    subject: "Reset your KinWeave Creator Account password",
+    text: `Use this link within 1 hour to reset your password:\n${resetUrl}\n\nIf you did not request this, you can safely ignore this email.`,
+    html: `<p>Use the link below within 1 hour to reset your KinWeave Creator Account password:</p><p><a href="${resetUrl}">Reset Password</a></p><p>If you did not request this, you can safely ignore this email.</p>`,
+  });
+}
+
+export async function resetPasswordWithToken(
+  rawToken: string,
+  newPassword: string
+): Promise<void> {
+  const tokenHash = hashCapabilityToken(rawToken);
+  const newHash = hashPassword(newPassword);
+  const now = Date.now();
+  const db = getDb();
+
+  if (!db) {
+    const store = readLocalStore();
+    const acc = Object.values(store.accounts ?? {}).find(
+      (a) => a.resetTokenHash === tokenHash
+    );
+    if (!acc || !acc.resetTokenExpiresAt) {
+      throw new Error("Invalid or expired password reset link.");
+    }
+    if (new Date(acc.resetTokenExpiresAt).getTime() < now) {
+      throw new Error("Password reset link has expired. Please request a new one.");
+    }
+    acc.passwordHash = newHash;
+    acc.resetTokenHash = null;
+    acc.resetTokenExpiresAt = null;
+    writeLocalStore(store);
+    return;
+  }
+
+  const [acc] = await db
+    .select()
+    .from(creatorAccounts)
+    .where(eq(creatorAccounts.resetTokenHash, tokenHash))
+    .limit(1);
+  if (!acc || !acc.resetTokenExpiresAt) {
+    throw new Error("Invalid or expired password reset link.");
+  }
+  if (acc.resetTokenExpiresAt.getTime() < now) {
+    throw new Error("Password reset link has expired. Please request a new one.");
+  }
+
+  await db
+    .update(creatorAccounts)
+    .set({
+      passwordHash: newHash,
+      resetTokenHash: null,
+      resetTokenExpiresAt: null,
+    })
+    .where(eq(creatorAccounts.id, acc.id));
+}
+
+export async function requestEmailVerification(
+  accountId: string,
+  baseUrl: string
+): Promise<{ delivered: boolean; provider: "resend" | "none" }> {
+  const rawToken = generateCapabilityToken();
+  const tokenHash = hashCapabilityToken(rawToken);
+  const db = getDb();
+  let email: string | null = null;
+
+  if (!db) {
+    const store = readLocalStore();
+    const acc = store.accounts?.[accountId];
+    if (!acc) throw new Error("Account not found.");
+    acc.verificationTokenHash = tokenHash;
+    email = acc.email;
+    writeLocalStore(store);
+  } else {
+    const [acc] = await db
+      .select({ email: creatorAccounts.email })
+      .from(creatorAccounts)
+      .where(eq(creatorAccounts.id, accountId))
+      .limit(1);
+    if (!acc) throw new Error("Account not found.");
+    email = acc.email;
+    await db
+      .update(creatorAccounts)
+      .set({ verificationTokenHash: tokenHash })
+      .where(eq(creatorAccounts.id, accountId));
+  }
+
+  const verifyUrl = `${baseUrl.replace(/\/$/, "")}/dashboard?verify=${encodeURIComponent(rawToken)}`;
+  return sendTransactionalEmail({
+    to: email,
+    subject: "Verify your KinWeave Creator Account email",
+    text: `Confirm your email address for KinWeave:\n${verifyUrl}`,
+    html: `<p>Confirm your email address for your KinWeave Creator Account:</p><p><a href="${verifyUrl}">Verify Email</a></p>`,
+  });
+}
+
+export async function verifyEmailWithToken(rawToken: string): Promise<void> {
+  const tokenHash = hashCapabilityToken(rawToken);
+  const db = getDb();
+
+  if (!db) {
+    const store = readLocalStore();
+    const acc = Object.values(store.accounts ?? {}).find(
+      (a) => a.verificationTokenHash === tokenHash
+    );
+    if (!acc) throw new Error("Invalid or expired verification link.");
+    acc.emailVerifiedAt = new Date().toISOString();
+    acc.verificationTokenHash = null;
+    writeLocalStore(store);
+    return;
+  }
+
+  const [acc] = await db
+    .select({ id: creatorAccounts.id })
+    .from(creatorAccounts)
+    .where(eq(creatorAccounts.verificationTokenHash, tokenHash))
+    .limit(1);
+  if (!acc) throw new Error("Invalid or expired verification link.");
+
+  await db
+    .update(creatorAccounts)
+    .set({
+      emailVerifiedAt: new Date(),
+      verificationTokenHash: null,
+    })
+    .where(eq(creatorAccounts.id, acc.id));
 }
