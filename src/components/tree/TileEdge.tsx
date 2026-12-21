@@ -12,11 +12,13 @@ import {
   buildRoundedOrthogonalPath,
   type Waypoint,
 } from "@/lib/graph/tile-router";
+import { buildBotanicalBranchPath } from "@/lib/graph/export";
 
 export interface TileEdgeData extends Record<string, unknown> {
   waypoints?: Waypoint[];
   hasCustomWaypoints?: boolean;
   canEditWires?: boolean;
+  theme?: "tile" | "organic";
   onCommitWaypoints?: (edgeId: string, waypoints: Waypoint[]) => void;
   onResetEdge?: (edgeId: string) => void;
 }
@@ -61,9 +63,12 @@ export const TileEdge = memo(function TileEdge({
 
   const activePoints = dragPoints ?? baseWaypoints;
 
+  const organic = edgeData?.theme === "organic";
   let path: string;
   if (activePoints.length >= 2) {
-    path = buildRoundedOrthogonalPath(activePoints, 10);
+    path = organic
+      ? buildBotanicalBranchPath(activePoints)
+      : buildRoundedOrthogonalPath(activePoints, 10);
   } else {
     [path] = getSmoothStepPath({
       sourceX,

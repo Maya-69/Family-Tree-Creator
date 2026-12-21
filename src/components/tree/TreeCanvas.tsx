@@ -15,10 +15,12 @@ import {
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import {
+  Download,
   GitMerge,
   Globe,
   History,
   Layers,
+  Leaf,
   Maximize2,
   Move,
   Plus,
@@ -56,6 +58,7 @@ import type {
   TreeLayoutOverrides,
   WaypointCoord,
 } from "@/lib/graph/types";
+import { ExportModal } from "./ExportModal";
 import { FloatingTray } from "./FloatingTray";
 import { GenerationNode } from "./GenerationNode";
 import { HistoryModal } from "./HistoryModal";
@@ -101,6 +104,8 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
   const [shareOpen, setShareOpen] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [treeTheme, setTreeTheme] = useState<"tile" | "organic">("tile");
   const [editWiresMode, setEditWiresMode] = useState(false);
   const [layoutSaving, setLayoutSaving] = useState(false);
   const [layoutUndoStack, setLayoutUndoStack] = useState<TreeLayoutOverrides[]>([]);
@@ -805,6 +810,38 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
 
             <button
               type="button"
+              onClick={() =>
+                setTreeTheme((t) => (t === "tile" ? "organic" : "tile"))
+              }
+              title={
+                treeTheme === "organic"
+                  ? "Switch back to clean structured Tile theme"
+                  : "Switch to warm hand-drawn Organic Parchment theme"
+              }
+              className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-2 text-xs font-semibold transition ${
+                treeTheme === "organic"
+                  ? "border-amber-400 bg-amber-50 text-amber-900 shadow-2xs"
+                  : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+              }`}
+            >
+              <Leaf className="h-3.5 w-3.5" />
+              <span className="hidden lg:inline">
+                {treeTheme === "organic" ? "Organic" : "Tile"}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setExportOpen(true)}
+              title="Export SVG, PNG, PDF Print View, or GEDCOM"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              <Download className="h-4 w-4" />
+              <span className="hidden lg:inline">Export</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setShareOpen(true)}
               className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
             >
@@ -945,10 +982,26 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
 
         <ReactFlow
           nodes={nodes}
-          edges={edges}
+          edges={edges.map((e) => ({
+            ...e,
+            data: { ...(e.data ?? {}), theme: treeTheme },
+            style:
+              treeTheme === "organic"
+                ? {
+                    ...(e.style ?? {}),
+                    stroke: "#6f5638",
+                    strokeWidth: 2.8,
+                    strokeOpacity: 0.85,
+                  }
+                : e.style,
+          }))}
           nodeTypes={nodeTypes}
           edgeTypes={edgeTypes}
-          className="bg-[#FAF8F3]"
+          className={
+            treeTheme === "organic"
+              ? "bg-[#f4ebd6] [&_.react-flow__node-personNode>div]:!rounded-3xl [&_.react-flow__node-personNode>div]:!font-serif [&_.react-flow__node-personNode>div]:!shadow-md"
+              : "bg-[#FAF8F3]"
+          }
           nodesDraggable={bundle.role === "admin"}
           nodeDragThreshold={6}
           onNodesChange={handleNodesChange}
@@ -978,7 +1031,11 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
           maxZoom={viewportConfig.maxZoom}
           proOptions={{ hideAttribution: true }}
         >
-          <Background color="#d6d3c9" gap={24} size={1.2} />
+          <Background
+            color={treeTheme === "organic" ? "#c2b08d" : "#d6d3c9"}
+            gap={24}
+            size={treeTheme === "organic" ? 1.5 : 1.2}
+          />
           <Controls
             className="!rounded-xl !border-slate-200 !bg-white !shadow-md"
             fitViewOptions={{ padding: 0.25 }}
@@ -1240,6 +1297,22 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
           });
         }}
         onClose={() => setHistoryOpen(false)}
+      />
+
+      <ExportModal
+        open={exportOpen}
+        graph={bundle.graph}
+        nodes={nodes}
+        edges={edges}
+        theme={treeTheme}
+        languageLabel={
+          kinshipLang === "hi"
+            ? "Hindi"
+            : kinshipLang === "mr"
+              ? "Marathi"
+              : "English"
+        }
+        onClose={() => setExportOpen(false)}
       />
     </div>
   );
