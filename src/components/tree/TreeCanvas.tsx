@@ -70,6 +70,12 @@ import { TileEdge } from "./TileEdge";
 import { UnionNode } from "./UnionNode";
 import { GuidedTour, type TourStep } from "@/components/tutorial/GuidedTour";
 
+const DEMO_TREE_TOKENS = new Set([
+  "demo-admin-token",
+  "demo-contrib-token",
+  "demo-view-token",
+]);
+
 const TREE_TOUR_STEPS: TourStep[] = [
   {
     id: "tree-welcome",
@@ -919,7 +925,11 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
             )}
 
             <GuidedTour
-              storageKey="kinweave_tour_tree_v1"
+              storageKey={
+                DEMO_TREE_TOKENS.has(token)
+                  ? "kinweave_tour_tree_demo_v1"
+                  : "kinweave_tour_tree_real_v1"
+              }
               steps={TREE_TOUR_STEPS}
               triggerTitle="How to use the family tree (replay tour)"
             />
