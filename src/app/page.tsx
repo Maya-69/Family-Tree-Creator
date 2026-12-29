@@ -9,6 +9,7 @@ import {
   TreePine,
 } from "lucide-react";
 import { CreateTreeCard } from "@/components/home/CreateTreeCard";
+import { HomeTourButton } from "@/components/tutorial/HomeTourButton";
 import { isDatabaseConfigured } from "@/lib/db";
 import { DEMO_TOKENS } from "@/lib/db/repository";
 import { getCurrentSessionUser } from "@/lib/security/auth";
@@ -36,7 +37,8 @@ export default async function HomePage() {
           <div className="flex items-center gap-2">
             <Link
               href="/dashboard"
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+              data-tour="dashboard-btn"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 transition hover:bg-slate-50"
             >
               <KeyRound className="h-3.5 w-3.5 text-teal-700" />
               {session ? `${session.displayName}'s Trees` : "Creator Sign In / My Trees"}
@@ -44,11 +46,12 @@ export default async function HomePage() {
             {!cloudConfigured && (
               <Link
                 href={`/t/${DEMO_TOKENS.admin}`}
-                className="rounded-xl border border-teal-200 bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-900 hover:bg-teal-100"
+                className="rounded-xl border border-teal-200 bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-900 transition hover:bg-teal-100"
               >
                 Open Demo Tree
               </Link>
             )}
+            <HomeTourButton />
           </div>
         </div>
       </header>
@@ -56,7 +59,7 @@ export default async function HomePage() {
       {/* Main Hero */}
       <main className="mx-auto max-w-6xl px-4 py-10 sm:px-6 lg:py-16">
         <div className="grid grid-cols-1 items-start gap-10 lg:grid-cols-12">
-          <div className="lg:col-span-7">
+          <div className="lg:col-span-7 kw-fade-up">
             <span className="inline-flex items-center gap-1.5 rounded-full bg-teal-100/80 px-3 py-1 text-xs font-bold text-teal-900">
               Built for Huge, Multi-Branch Families
             </span>
@@ -90,7 +93,7 @@ export default async function HomePage() {
             )}
 
             {/* 4 Key Capabilities */}
-            <div className="mt-8 grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="mt-8 grid grid-cols-1 gap-4 sm:grid-cols-2 kw-fade-up kw-delay-2">
               <FeatureCard
                 icon={<MessageCircle className="h-5 w-5 text-emerald-700" />}
                 title="1-Link WhatsApp Crowd-Sourcing"
@@ -114,7 +117,7 @@ export default async function HomePage() {
             </div>
           </div>
 
-          <div className="lg:col-span-5">
+          <div className="lg:col-span-5 kw-fade-up kw-delay-1" data-tour="create-form">
             <CreateTreeCard />
           </div>
         </div>
@@ -146,7 +149,7 @@ function FeatureCard({
   body: string;
 }) {
   return (
-    <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-2xs">
+    <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-2xs transition duration-200 hover:-translate-y-0.5 hover:border-teal-200 hover:shadow-md">
       <div className="flex items-center gap-2.5">
         <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-50">
           {icon}

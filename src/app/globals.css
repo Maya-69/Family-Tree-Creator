@@ -33,3 +33,109 @@ body {
 .react-flow__pane.dragging::before {
   cursor: grabbing !important;
 }
+
+/* -------------------------------------------------------------------------- */
+/* KinWeave Motion & Guided Tour Animations                                   */
+/* -------------------------------------------------------------------------- */
+
+@keyframes kw-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes kw-tour-backdrop {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes kw-tour-card {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes kw-tour-pulse {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 3px rgba(15, 118, 110, 0.9),
+      0 0 0 7px rgba(20, 184, 166, 0.25),
+      0 0 0 9999px rgba(15, 23, 42, 0.58);
+  }
+  50% {
+    box-shadow:
+      0 0 0 4px rgba(13, 148, 136, 1),
+      0 0 0 12px rgba(45, 212, 191, 0.16),
+      0 0 0 9999px rgba(15, 23, 42, 0.58);
+  }
+}
+
+.kw-fade-up {
+  animation: kw-fade-up 0.5s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.kw-delay-1 {
+  animation-delay: 80ms;
+}
+
+.kw-delay-2 {
+  animation-delay: 160ms;
+}
+
+.kw-delay-3 {
+  animation-delay: 240ms;
+}
+
+.kw-tour-backdrop {
+  animation: kw-tour-backdrop 0.24s ease-out both;
+}
+
+.kw-tour-card {
+  animation: kw-tour-card 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.kw-tour-spotlight {
+  transition:
+    top 0.34s cubic-bezier(0.22, 1, 0.36, 1),
+    left 0.34s cubic-bezier(0.22, 1, 0.36, 1),
+    width 0.34s cubic-bezier(0.22, 1, 0.36, 1),
+    height 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+  animation: kw-tour-pulse 2.2s ease-in-out infinite;
+}
+
+.kw-help-btn {
+  transition: transform 0.18s ease, box-shadow 0.18s ease, background-color 0.18s ease;
+}
+
+.kw-help-btn:hover {
+  transform: translateY(-1px) scale(1.05);
+}
+
+.kw-help-btn:active {
+  transform: scale(0.95);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kw-fade-up,
+  .kw-tour-backdrop,
+  .kw-tour-card,
+  .kw-tour-spotlight {
+    animation: none !important;
+    transition: none !important;
+  }
+}

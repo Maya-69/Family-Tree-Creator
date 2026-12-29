@@ -68,6 +68,59 @@ import { ReviewQueueModal } from "./ReviewQueueModal";
 import { ShareModal } from "./ShareModal";
 import { TileEdge } from "./TileEdge";
 import { UnionNode } from "./UnionNode";
+import { GuidedTour, type TourStep } from "@/components/tutorial/GuidedTour";
+
+const TREE_TOUR_STEPS: TourStep[] = [
+  {
+    id: "tree-welcome",
+    title: "Explore Your Family Tree",
+    description:
+      "Drag to move around, scroll or pinch to zoom, and click any person card to see details, set yourself as 'Me', or add children, parents, spouses, and siblings in 1 click.",
+    tip: "Skip anytime with Skip tour or Esc — replay from the ? icon at the top.",
+  },
+  {
+    id: "tree-search",
+    targetSelector: '[data-tour="tree-search"]',
+    title: "Jump to Anyone Fast",
+    description:
+      "Search by name (or relation label for blank cards) to smoothly pan straight to that person without losing your zoom level.",
+  },
+  {
+    id: "tree-waiting",
+    targetSelector: '[data-tour="tree-waiting"]',
+    title: "Waiting Branches Tray",
+    description:
+      "If someone adds a relative whose connecting parent/grandparent is not on the tree yet, their branch waits safely here until a bridge is added or connected.",
+  },
+  {
+    id: "tree-lang",
+    targetSelector: '[data-tour="tree-lang"]',
+    title: "Language & Tree Theme",
+    description:
+      "Switch relationship labels between English, Hindi, and Marathi — and toggle the Leaf icon for the warm Organic Parchment theme.",
+  },
+  {
+    id: "tree-share",
+    targetSelector: '[data-tour="tree-share"]',
+    title: "Share on WhatsApp or Export",
+    description:
+      "Copy your WhatsApp Contributor link, Read-Only Viewer link, or private Admin link here. Use the Export button beside it for SVG, PNG, PDF, or GEDCOM downloads.",
+  },
+  {
+    id: "tree-add",
+    targetSelector: '[data-tour="tree-add"]',
+    title: "Add Your Household",
+    description:
+      "Use Add Family to submit yourself, your immediate relatives, and one common relative — or click any card on the canvas to add instant blank nodes beside it.",
+  },
+  {
+    id: "tree-help",
+    targetSelector: '[data-tour="help-tour-btn"]',
+    title: "Need Help Later?",
+    description:
+      "Tap this ? icon anytime to replay this quick walkthrough.",
+  },
+];
 
 const nodeTypes = {
   personNode: PersonNode,
@@ -540,7 +593,7 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
   return (
     <div className="relative flex h-[100dvh] w-full flex-col overflow-hidden bg-[#FAF8F3]">
       {/* Responsive Top Navigation Bar */}
-      <header className="z-20 border-b border-slate-200/80 bg-white/95 px-3 py-2.5 backdrop-blur sm:px-5">
+      <header className="z-20 overflow-x-hidden border-b border-slate-200/80 bg-white/95 px-3 py-2.5 backdrop-blur sm:px-5">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2.5">
           <div className="flex min-w-0 items-center gap-2.5">
             <Link
@@ -579,7 +632,7 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
           </div>
 
           {/* Search input */}
-          <div className="relative order-3 w-full sm:order-2 sm:w-64 md:w-72">
+          <div className="relative order-3 w-full sm:order-2 sm:w-64 md:w-72" data-tour="tree-search">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
@@ -658,7 +711,7 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
           </div>
 
           {/* Action Buttons */}
-          <div className="order-2 flex items-center gap-1.5 sm:order-3 sm:gap-2">
+          <div className="order-2 flex w-full flex-wrap items-center gap-1.5 sm:order-3 sm:w-auto sm:justify-end sm:gap-2">
             <button
               type="button"
               onClick={() => fitView({ padding: 0.25, duration: 300 })}
@@ -683,12 +736,15 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
                   : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
               }`}
             >
-              <span className="text-[11px]">
+              <span className="whitespace-nowrap text-[11px]">
                 Lines: {separateLines ? "Separated" : "Compact"}
               </span>
             </button>
 
-            <label className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2 py-1.5 text-xs font-semibold text-slate-700">
+            <label
+              data-tour="tree-lang"
+              className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2 py-1.5 text-xs font-semibold text-slate-700"
+            >
               <Globe className="h-3.5 w-3.5 text-teal-700" />
               <select
                 aria-label="Relationship language"
@@ -704,6 +760,7 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
 
             <button
               type="button"
+              data-tour="tree-waiting"
               onClick={() => setTrayOpen((v) => !v)}
               className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-semibold transition ${
                 waitingCount > 0
@@ -842,6 +899,7 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
 
             <button
               type="button"
+              data-tour="tree-share"
               onClick={() => setShareOpen(true)}
               className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
             >
@@ -852,12 +910,19 @@ function TreeCanvasInner({ token, initialBundle }: TreeCanvasInnerProps) {
             {bundle.role !== "viewer" && (
               <Link
                 href={`/t/${token}/join`}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-3 py-2 text-xs font-semibold text-white shadow-xs hover:bg-teal-800"
+                data-tour="tree-add"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-3 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-teal-800"
               >
                 <Plus className="h-4 w-4" />
                 <span>Add Family</span>
               </Link>
             )}
+
+            <GuidedTour
+              storageKey="kinweave_tour_tree_v1"
+              steps={TREE_TOUR_STEPS}
+              triggerTitle="How to use the family tree (replay tour)"
+            />
           </div>
         </div>
       </header>
